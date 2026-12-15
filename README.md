@@ -1,6 +1,6 @@
 # Douyin Web Desktop
 
-把抖音网页版（www.douyin.com）封装成 Windows 桌面窗口：**Rust + WebView2，约 2 MB 单文件 exe，解压双击即用**。当前正式版 **v2.2.0**，正式内置表情包管理 v2.2。
+把抖音网页版（www.douyin.com）封装成 Windows 桌面窗口：**Rust + WebView2，约 2 MB 单文件 exe，解压双击即用**。当前正式版 **v2.2.1**，正式内置表情包管理 v2.2。
 
 不是抖音官方客户端，不修改抖音服务端，仅做本机浏览器外壳与用户脚本增强。
 
@@ -8,7 +8,7 @@
 
 ## 下载
 
-**[⬇ Douyin-Web-Desktop-Portable.zip](https://github.com/yloong0116-png/douyin-web-desktop/releases/latest)**（约 1.3 MB，最新正式版 v2.2.0）
+**[⬇ Douyin-Web-Desktop-Portable.zip](https://github.com/yloong0116-png/douyin-web-desktop/releases/latest)**（约 1.2 MB，最新正式版 v2.2.1）
 
 解压 → 双击 `DouyinLaunch.exe` → 扫码登录。
 
@@ -34,6 +34,16 @@
 - **快捷键**：F5 刷新当前页面；`=` 开关自动跳过直播
 - **单实例**：重复双击不会打开第二个窗口
 - **左上角返回箭头已移除**：早期返回按钮会触发整页重载并丢失推荐流状态，源码与便携包已不再包含它和 `nav.js`，详见「已知问题与限制」
+
+## 启动性能优化（v2.2.1）
+
+v2.2.1 针对「双击到首个视频播放」做了实测拆解与优化（WebView2 已登录配置，584 张收藏表情）：
+
+- **后台预读用户脚本**：`main` 启动后立即在后台线程读取并拼接全部用户脚本，与 WebView2 environment/controller 创建并行。实测 controller 就绪到 init 脚本就绪由约 98ms 降到约 1ms，Navigate 调用提前约 100ms。
+- **移除未使用的 Vue 运行时**：`00-vue.min.js` 实际是 Vue 2.7.16（107,689 字节），全部内置脚本对它零引用。移除后 document-start 注入从 583,882 字节降到 474,143 字节（-18.6%），早批脚本执行时间 8.6ms → 2.8ms。
+- **首帧与启动参数**：窗口加 `WS_CLIPCHILDREN`；窗口背景与 WebView2 默认背景统一为深色 `#0F0F10` 消除白闪；采用 wry 同款 `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`、`--no-first-run`、`--no-default-browser-check`，并在 Navigate 前关闭 SmartScreen 信誉检查。
+- **实测占比**：用户脚本执行总耗时约 12ms（早批 2.8ms + 晚批 9.4ms），仅约占总启动 0.2%~0.3%；主要耗时仍是抖音主文档网络（约 1.9~2.8s）、抖音页面自身长任务（约 0.9~1.2s）和首视频缓冲（约 1.0~1.7s）。A/B 禁用 240KB 体验增强或 28KB 嗅探脚本后长任务与首视频时间无明显变化，所以保留这些脚本、不做激进延迟注入。
+- 需要排查时可设环境变量 `DY_STARTUP_TRACE=1`，在 `launcher.log` 查看 `[trace]` 分阶段耗时（默认关闭）。完整数据、GitHub 调研来源与未采用方案见 [`docs/STARTUP_OPTIMIZATION.md`](docs/STARTUP_OPTIMIZATION.md)。
 
 ## 设计理念
 
@@ -94,6 +104,7 @@
 
 ## 更新记录与版本演进
 
+- **v2.2.1（2026-12-16，正式版）**：启动优化。后台预读并构建用户脚本 bundle（Navigate 提前约 100ms）；移除未使用的 Vue 2.7.16 运行时（注入体积 -18.6%，早批执行 8.6ms → 2.8ms）；窗口 `WS_CLIPCHILDREN` + 深色默认背景消除白闪；wry 同款浏览器启动参数并关闭 SmartScreen 信誉检查；新增 `DY_STARTUP_TRACE` 启动打点与 `docs/STARTUP_OPTIMIZATION.md`。
 - **v2.2.0（2026-12-16，正式版）**：表情包管理 v2.2 转正并正式内置进便携包（虚拟网格、批量删除核对、下载自动转 PNG/GIF、长按拖出）；脚本菜单移到右下角下载按钮下方；移除左上角返回箭头与 `nav.js`；清理 1.x 遗留文档、报告、备份与旧 Node 启动文件；README 补充设计理念与路线图。
 - **v2.0.0（2026-12-08）**：从 1.x（Node + Playwright + Chrome，包体约 242 MB、宿主约 190 MB）重构为 Rust + WebView2：宿主约 7 MB、单 exe 约 2 MB、包体约 1.2 MB；不再经过 Playwright/CDP 记录；用户脚本原样注入（`app/userscripts/` 按文件名排序，`00-*` 为早批）；`GM_xmlhttpRequest` 与二进制请求由 Rust 侧跨域桥接；最小化暂停并切低内存。
 - **v1.x**：早期 Node + Playwright 版本，代码与发布包保留在 git 历史与 GitHub Releases 中。
@@ -105,6 +116,7 @@
 | `src-launcher/` | Rust 启动器：WebView2 宿主、脚本注入、下载、GM 跨域桥接 |
 | `app/userscripts/` | 默认注入的用户脚本（按文件名排序；`00-*` 走早批；含 `21-emoji-manager.js` v2.2） |
 | `docs/emoji-manager/` | 表情包管理详细说明、优化笔记与第三方声明 |
+| `docs/STARTUP_OPTIMIZATION.md` | v2.2.1 启动慢实测拆解、GitHub 调研结论与优化记录 |
 | `scripts/build-portable.ps1` | 一键编译 + 打包便携目录 + 生成 SHA256 清单 |
 | `releases/PACKAGE_SHA256.txt` | 当前发布包校验清单 |
 | `docs/THIRD_PARTY_DEPENDENCIES.md`、`LICENSES.md` | 第三方依赖与许可说明 |
@@ -118,5 +130,5 @@ powershell -File scripts\build-portable.ps1
 
 ## 许可与第三方
 
-- 仓库根目录 `LICENSE` 为 MIT 文本；内置第三方用户脚本（frequenk、akface、Universal Video Sniffer）、Vue、gifenc 与 Rust 依赖的清单见 `LICENSES.md` 与 `docs/THIRD_PARTY_DEPENDENCIES.md`。
+- 仓库根目录 `LICENSE` 为 MIT 文本；内置第三方用户脚本（frequenk、akface、Universal Video Sniffer）、gifenc 与 Rust 依赖的清单见 `LICENSES.md` 与 `docs/THIRD_PARTY_DEPENDENCIES.md`。
 - 内置第三方用户脚本各自保留原许可证与作者信息；表情包管理脚本内嵌的 gifenc 1.0.3（MIT）声明见 `docs/emoji-manager/THIRD_PARTY_NOTICES.md`。

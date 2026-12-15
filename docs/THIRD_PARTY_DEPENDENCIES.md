@@ -17,8 +17,9 @@
 
 | 文件 | 版本 | 许可 | 来源 |
 |---|---|---|---|
-| `00-vue.min.js` | Vue 3 min | MIT | https://unpkg.com/vue@3/dist/vue.global.prod.js |
 | `21-emoji-manager.js` 内嵌 gifenc | 1.0.3（压缩约 9 KB） | MIT | https://github.com/mattdesl/gifenc |
+
+> 历史版本曾包含 `00-vue.min.js`（Vue 2.7.16，MIT），但当前内置脚本未引用，v2.2.1 已移除且不再随包分发。
 
 ## 包内 Rust 库（编译进 DouyinLaunch.exe）
 

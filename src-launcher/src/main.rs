@@ -12,8 +12,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
@@ -35,11 +35,27 @@ const WINDOW_CLASS: PCWSTR = w!("DouyinWebDesktopWindow");
 const WINDOW_TITLE: PCWSTR = w!("抖音");
 const TARGET_URL: &str = "https://www.douyin.com/?recommend=1";
 const WM_APP_POST_JSON: u32 = WM_APP + 1;
+static TRACE_T0: OnceLock<Instant> = OnceLock::new();
+
+fn trace_enabled() -> bool {
+    static EN: OnceLock<bool> = OnceLock::new();
+    *EN.get_or_init(|| matches!(std::env::var("DY_STARTUP_TRACE").as_deref(), Ok("1")))
+}
+
+fn trace(data_dir: &Path, label: &str) {
+    if !trace_enabled() {
+        return;
+    }
+    let t0 = TRACE_T0.get_or_init(Instant::now);
+    let ms = t0.elapsed().as_millis();
+    prefs::log_line(data_dir, &format!("[trace] +{ms}ms {label}"));
+}
 
 struct AppState {
     hwnd: HWND,
     data_dir: PathBuf,
     prefs: Arc<Mutex<prefs::Prefs>>,
+    init_script: RefCell<Option<std::thread::JoinHandle<String>>>,
     controller: RefCell<Option<ICoreWebView2Controller>>,
     webview: RefCell<Option<ICoreWebView2>>,
 }
@@ -243,6 +259,7 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
         .collect();
     files.sort();
 
+    let tracing = trace_enabled();
     let mut early_blocks = Vec::new();
     let mut late_blocks = Vec::new();
     let mut early_names = Vec::new();
@@ -258,10 +275,17 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
             continue;
         };
         let is_early = name.starts_with("00-") || run_at_of(&code) == "document-start";
-        let wrapped = format!(
-            "(function(){{try{{\n{code}\n;}}catch(e){{console.error(\"[inject {}] {name}\",e)}}}})();",
-            if is_early { "early" } else { "late" }
-        );
+        let kind = if is_early { "early" } else { "late" };
+        let wrapped = if tracing {
+            format!(
+                "(function(){{try{{var __dqs=performance.now();\n{code}\n;try{{window.__dqTrace&&window.__dqTrace(\"script {kind} {name}\",__dqs);}}catch(e){{}}}}catch(e){{console.error(\"[inject {kind}] {name}\",e)}}}})();"
+            )
+        } else {
+            format!(
+                "(function(){{try{{\n{code}\n;}}catch(e){{console.error(\"[inject {}] {name}\",e)}}}})();",
+                kind
+            )
+        };
         if is_early {
             early_names.push(name);
             early_blocks.push(wrapped);
@@ -271,12 +295,29 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
         }
     }
 
-    let early_js = format!(
-        "(function(){{if(window.top!==window.self)return;try{{\n{}\n}}catch(e){{console.error(\"[inject] early block error\",e)}}}})();",
-        early_blocks.join("\n")
-    );
+    let trace_fn = if tracing {
+        r#"window.__dqTrace=function(label,start){try{var now=performance.now();var d=(typeof start==='number')?(' '+(now-start).toFixed(1)+'ms'):'';window.chrome.webview.postMessage(JSON.stringify({type:'log',payload:'[trace-js] @'+now.toFixed(1)+' '+label+d}));}catch(e){}};try{if(window.PerformanceObserver){new PerformanceObserver(function(list){list.getEntries().forEach(function(en){window.__dqTrace('longtask start='+Math.round(en.startTime)+' dur='+Math.round(en.duration),null);});}).observe({entryTypes:['longtask']});}}catch(e){}"#
+    } else {
+        ""
+    };
+    let early_js = if tracing {
+        format!(
+            "(function(){{if(window.top!==window.self)return;var __dqe=performance.now();try{{\n{}\n}}catch(e){{console.error(\"[inject] early block error\",e)}}try{{window.__dqTrace&&window.__dqTrace(\"early-total\",__dqe);}}catch(e){{}}}})();",
+            early_blocks.join("\n")
+        )
+    } else {
+        format!(
+            "(function(){{if(window.top!==window.self)return;try{{\n{}\n}}catch(e){{console.error(\"[inject] early block error\",e)}}}})();",
+            early_blocks.join("\n")
+        )
+    };
     let late_js = if late_blocks.is_empty() {
         String::new()
+    } else if tracing {
+        format!(
+            "(function(){{if(window.top!==window.self)return;function __run(){{var __dql=performance.now();try{{\n{}\n}}catch(e){{console.error(\"[inject] late error\",e)}}try{{window.__dqTrace&&window.__dqTrace(\"late-total\",__dql);}}catch(e){{}}}}if(document.readyState===\"loading\"){{document.addEventListener(\"DOMContentLoaded\",__run,{{once:true}})}}else{{__run()}}}})();",
+            late_blocks.join("\n")
+        )
     } else {
         format!(
             "(function(){{if(window.top!==window.self)return;function __run(){{try{{\n{}\n}}catch(e){{console.error(\"[inject] late error\",e)}}}}if(document.readyState===\"loading\"){{document.addEventListener(\"DOMContentLoaded\",__run,{{once:true}})}}else{{__run()}}}})();",
@@ -293,7 +334,7 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
     );
 
     format!(
-        "window.__DY_PREFS = {prefs_json};\nwindow.__DVD_SAVE_DIR = {save_dir_json};\n{bridge}\n{early_js}\n{late_js}\n"
+        "window.__DY_PREFS = {prefs_json};\nwindow.__DVD_SAVE_DIR = {save_dir_json};\n{bridge}\n{trace_fn}\n{early_js}\n{late_js}\n"
     )
 }
 
@@ -430,10 +471,11 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
 }
 
 fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
+    std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF0F0F10");
     let _ = fs::create_dir_all(&profile_dir);
     let profile_h = HSTRING::from(profile_dir.to_string_lossy().as_ref());
 
-    let mut args = String::from("--disable-background-networking");
+    let mut args = String::from("--disable-background-networking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --no-first-run --no-default-browser-check");
     if let Ok(port) = std::env::var("DY_REMOTE_DEBUG_PORT") {
         let p = port.trim();
         if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
@@ -455,6 +497,7 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                 return Ok(());
             }
             let Some(env) = env else { return Ok(()) };
+            trace(&state_env.data_dir, "environment ready");
             let state_ctrl = state_env.clone();
             let app_dir_c = app_dir.clone();
 
@@ -468,8 +511,12 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                     let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else {
                         return Ok(());
                     };
+                    trace(&state_ctrl.data_dir, "controller ready");
 
                     unsafe {
+                        if let Ok(c2) = ctrl.cast::<ICoreWebView2Controller2>() {
+                            let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0x0F, G: 0x0F, B: 0x10 });
+                        }
                         let mut rc = RECT::default();
                         let _ = GetClientRect(state_ctrl.hwnd, &mut rc);
                         let _ = ctrl.SetBounds(rc);
@@ -479,20 +526,35 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                             let _ = settings.SetIsStatusBarEnabled(false);
                             let _ = settings.SetIsBuiltInErrorPageEnabled(true);
                             let _ = settings.SetAreDevToolsEnabled(true);
+                            if let Ok(s8) = settings.cast::<ICoreWebView2Settings8>() {
+                                let _ = s8.SetIsReputationCheckingRequired(false);
+                            }
                         }
                     }
 
-                    let init_js = {
-                        let g = state_ctrl.prefs.lock().unwrap();
-                        build_init_script(&app_dir_c, &g, &state_ctrl.data_dir)
+                    trace(&state_ctrl.data_dir, "waiting preloaded init script");
+                    let init_js = match state_ctrl.init_script.borrow_mut().take() {
+                        Some(handle) => handle.join().unwrap_or_default(),
+                        None => {
+                            let g = state_ctrl.prefs.lock().unwrap();
+                            build_init_script(&app_dir_c, &g, &state_ctrl.data_dir)
+                        }
                     };
+                    trace(&state_ctrl.data_dir, "init script ready");
+                    let init_len = init_js.len();
                     let init_h = HSTRING::from(init_js);
+                    let trace_dir_add = state_ctrl.data_dir.clone();
                     let add_handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
-                        Box::new(|_, _| Ok(())),
+                        Box::new(move |_, _| {
+                            trace(&trace_dir_add, "AddScriptToExecuteOnDocumentCreated completed");
+                            Ok(())
+                        }),
                     );
+                    trace(&state_ctrl.data_dir, &format!("init script built bytes={}", init_len));
                     unsafe {
                         let _ = wv.AddScriptToExecuteOnDocumentCreated(&init_h, &add_handler);
                     }
+                    trace(&state_ctrl.data_dir, "AddScriptToExecuteOnDocumentCreated requested");
 
                     let state_msg = state_ctrl.clone();
                     let mut msg_token = 0i64;
@@ -553,9 +615,43 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                     }
 
                     let target_h = HSTRING::from(TARGET_URL);
+                    if trace_enabled() {
+                        let d1 = state_ctrl.data_dir.clone();
+                        let mut tok_ns = 0i64;
+                        let h_ns = NavigationStartingEventHandler::create(Box::new(move |_, _| {
+                            trace(&d1, "event NavigationStarting");
+                            Ok(())
+                        }));
+                        unsafe { let _ = wv.add_NavigationStarting(&h_ns, &mut tok_ns); }
+                        let d2 = state_ctrl.data_dir.clone();
+                        let mut tok_cl = 0i64;
+                        let h_cl = ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                            trace(&d2, "event ContentLoading");
+                            Ok(())
+                        }));
+                        unsafe { let _ = wv.add_ContentLoading(&h_cl, &mut tok_cl); }
+                        let d3 = state_ctrl.data_dir.clone();
+                        let mut tok_nc = 0i64;
+                        let h_nc = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                            trace(&d3, "event NavigationCompleted");
+                            Ok(())
+                        }));
+                        unsafe { let _ = wv.add_NavigationCompleted(&h_nc, &mut tok_nc); }
+                        if let Ok(wv2) = wv.cast::<ICoreWebView2_2>() {
+                            let d4 = state_ctrl.data_dir.clone();
+                            let mut tok_dc = 0i64;
+                            let h_dc = DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                                trace(&d4, "event DOMContentLoaded");
+                                Ok(())
+                            }));
+                            unsafe { let _ = wv2.add_DOMContentLoaded(&h_dc, &mut tok_dc); }
+                        }
+                    }
+                    trace(&state_ctrl.data_dir, "Navigate requested");
                     unsafe {
                         let _ = wv.Navigate(&target_h);
                     }
+                    trace(&state_ctrl.data_dir, "Navigate call returned");
 
                     *state_ctrl.controller.borrow_mut() = Some(ctrl);
                     *state_ctrl.webview.borrow_mut() = Some(wv);
@@ -566,6 +662,7 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
             unsafe {
                 let _ = env.CreateCoreWebView2Controller(state_env.hwnd, &ctrl_handler);
             }
+            trace(&state_env.data_dir, "CreateCoreWebView2Controller requested");
             Ok(())
         },
     ));
@@ -578,6 +675,7 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
             &handler,
         );
     }
+    trace(&state.data_dir, "CreateCoreWebView2EnvironmentWithOptions requested");
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -656,6 +754,7 @@ fn focus_existing_instance() -> bool {
 }
 
 fn main() {
+    TRACE_T0.get_or_init(Instant::now);
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -669,7 +768,16 @@ fn main() {
     let data_dir = prefs::resolve_data_dir();
     let profile_dir = prefs::resolve_profile_dir(&data_dir);
     let initial_prefs = prefs::read_prefs(&data_dir);
-    prefs::log_line(&data_dir, "boot v2.2 (WebView2 + verbatim userscripts)");
+    prefs::log_line(&data_dir, "boot v2.2.1 (WebView2 + verbatim userscripts)");
+    trace(&data_dir, "main start: dirs+prefs ready");
+
+    // Build the document-start bundle off the UI thread while WebView2 boots.
+    let init_script_handle = {
+        let app_dir_s = app_dir.clone();
+        let data_dir_s = data_dir.clone();
+        let prefs_s = initial_prefs.clone();
+        std::thread::spawn(move || build_init_script(&app_dir_s, &prefs_s, &data_dir_s))
+    };
 
     unsafe {
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
@@ -701,7 +809,7 @@ fn main() {
             WINDOW_EX_STYLE::default(),
             WINDOW_CLASS,
             WINDOW_TITLE,
-            WS_OVERLAPPEDWINDOW,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             1280,
@@ -717,6 +825,7 @@ fn main() {
             hwnd,
             data_dir: data_dir.clone(),
             prefs: Arc::new(Mutex::new(initial_prefs)),
+            init_script: RefCell::new(Some(init_script_handle)),
             controller: RefCell::new(None),
             webview: RefCell::new(None),
         });
@@ -724,6 +833,7 @@ fn main() {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_state as isize);
 
         let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+        trace(&data_dir, "window created+shown; calling setup_webview");
         setup_webview(state, app_dir, profile_dir);
 
         let mut msg = MSG::default();

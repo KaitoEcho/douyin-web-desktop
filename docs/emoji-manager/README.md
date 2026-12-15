@@ -19,7 +19,7 @@
 
 ## 更新记录
 
-- v2.2.0（正式版，随 Douyin Web Desktop 2.2.0 内置）：新增下载格式选择（自动 PNG/GIF、WebP 原图、PNG、JPG、GIF），默认自动把静图转 PNG、动图转 GIF；内置 gifenc 1.0.3（MIT）编码透明/动画 GIF；格式偏好持久化；转换失败自动回退原文件并提示。
+- v2.2.0（正式版，随 Douyin Web Desktop 2.2.0+ 内置，当前 2.2.1）：新增下载格式选择（自动 PNG/GIF、WebP 原图、PNG、JPG、GIF），默认自动把静图转 PNG、动图转 GIF；内置 gifenc 1.0.3（MIT）编码透明/动画 GIF；格式偏好持久化；转换失败自动回退原文件并提示。
 - v2.1.0：新增下载到本地（单张另存为、多选选文件夹、Ctrl/Cmd+S、浏览器下载回退）与长按拖出（单张或全部已选、Alt 快速进入、DataTransfer File 列表、自定义拖拽缩略图、最多 50 张、后台预取与准备进度提示）。
 - v2.0.0：虚拟网格 + DOM 池、图片加载调度与取消、滚动暂停过渡、内容坐标框选与自动滚动、删后滚动锚点、卡片 DOM 瘦身、界面重设计、大图左右切换；参考 GitHub 上的 TanStack Virtual、Immich、Lychee、react-cool-virtual、vue-virtual-scroller、Ente 与 Vercel/Linear/shadcn 设计风格。
 - v1.1.0：入口按钮移出左下角并可拖动；删除后重拉服务端列表核对；列表请求带 no-cache；跨世界签名兜底。

@@ -1,7 +1,6 @@
-﻿# Douyin Web Desktop v2.2 Portable SHA256
+﻿# Douyin Web Desktop v2.2.1 Portable SHA256
 992a24d8eb8352b994a028cbe881c6af3aa34106b7b17b43ce97c34fcc9a43b1  app/assets/douyin.ico
 40c15d38ead36f5e9a4f292db8d076a5fa105da0a47b0810f42a54d858863254  app/userscripts/00-gm-shim.js
-397d385ac046879e8c3705a4342352254bce100eb5b6cb9cd2772cb07abf790c  app/userscripts/00-vue.min.js
 e45adfcca2d62f4d7ca537f37c88301b379ae414173de7e4b1f767639bc50c17  app/userscripts/05-background-manager.js
 568026bc15d5b92f508ac5ef1e99134986b69848e918f8a689160b7886a9e741  app/userscripts/10-frequenk-enhancer.user.js
 e30f0f928fae7f238780b9ecfc145e16660b9ffca077f43099d8d231cc55bc22  app/userscripts/11-akface-fullscreen.user.js
@@ -11,6 +10,6 @@ ab3d82488b5d56ecc01095935b1ad9a37e4be6d920c063eb6126b3a5ace25771  app/userscript
 f4ccbe33ede355f842a8c2abfb029a278cc523fc969457301f32f0e9eac08a2d  app/userscripts/18-hide-assistant.js
 8fdb379325ef1490dbbf31c6ecd711a28d92fc1bbdc441951f8ad0e630a6eefa  app/userscripts/20-layout-lab.js
 ca9f4966f9717839fe4fe708765c2d77e0e7e56d7ef1ee5979394b0a26fe0b7a  app/userscripts/21-emoji-manager.js
-aca335f9b14a12517037017d607e2a2c916e5908533b3fd4a9e278f7b6603fb1  DouyinLaunch.exe
-9bfc9d0623949ea34577f78bf8959a9faea88b98581612478d8cc7b9b5540e26  使用说明.txt
-e9871ce0274ce64d93ec1f3ef827c0aa77546ba4acae5c65dd0afefacffd4faa  Douyin-Web-Desktop-Portable.zip
+613fc76cbcd065af84037e6388c7f002e9f3fbca7506dcdff965eed698b5ca8f  DouyinLaunch.exe
+35b8acc1a8c0bdd1fc36a1ab3ed7e6478af83910eac09e2337ee24903c291819  使用说明.txt
+a9f2ee81cef09c7e4bb9929a44ac24a88ee862a2858a5df0ddf9c618bef7f991  Douyin-Web-Desktop-Portable.zip

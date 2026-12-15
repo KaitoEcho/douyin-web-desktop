@@ -8,7 +8,6 @@
 
 | 名称 | 版本 | 作者 | 许可证 | 来源 | 再分发 |
 |---|---|---|---|---|---|
-| Vue (runtime) | 3.x min | Evan You / Vue 团队 | MIT | vuejs.org | 允许，保留版权头 |
 | 网页抖音体验增强 (10-frequenk) | 6.1 | Frequenk | **GPL-3.0** | greasyfork.org/scripts/539942 | 允许，须保留声明与源码可得 |
 | 抖音全屏优化 (11-akface) | 1.2.10 | akace | **GPL-3.0** | github.com/akFace/userScript | 允许，须保留声明与源码可得 |
 | Universal Video Sniffer (15) | 22.3 | jw23 | **MIT** | tampermonkey 社区 | 允许，保留版权头 |
