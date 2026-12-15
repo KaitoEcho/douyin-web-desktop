@@ -1,8 +1,6 @@
-# 抖音表情包管理 (Douyin Emoji Manager) v2.2.0 · 实验性
+# 抖音表情包管理 (Douyin Emoji Manager) v2.2.0
 
-> 实验性功能（Experimental）：本目录是表情包管理脚本的独立实验区，与主项目稳定代码分开维护和推送。接口、交互与文件结构可能随版本变化。
-
-抖音网页版「收藏表情包」批量管理工具。单文件用户脚本，约 141 KB，无外部依赖，不导出 Cookie，不经过任何外部服务器。本目录自带脚本、说明与实现笔记，可单独作为油猴脚本使用，也可按下方方式打进本地便携版。
+抖音网页版「收藏表情包」批量管理工具。单文件用户脚本，约 141 KB，无外部依赖，不导出 Cookie，不经过任何外部服务器。已集成进 `douyin-web-desktop` 便携版（解压双击即用）。
 
 ## 核心亮点
 
@@ -21,7 +19,7 @@
 
 ## 更新记录
 
-- v2.2.0：新增下载格式选择（自动 PNG/GIF、WebP 原图、PNG、JPG、GIF），默认自动把静图转 PNG、动图转 GIF；内置 gifenc 1.0.3（MIT）编码透明/动画 GIF；格式偏好持久化；转换失败自动回退原文件并提示。
+- v2.2.0（正式版，随 Douyin Web Desktop 2.2.0 内置）：新增下载格式选择（自动 PNG/GIF、WebP 原图、PNG、JPG、GIF），默认自动把静图转 PNG、动图转 GIF；内置 gifenc 1.0.3（MIT）编码透明/动画 GIF；格式偏好持久化；转换失败自动回退原文件并提示。
 - v2.1.0：新增下载到本地（单张另存为、多选选文件夹、Ctrl/Cmd+S、浏览器下载回退）与长按拖出（单张或全部已选、Alt 快速进入、DataTransfer File 列表、自定义拖拽缩略图、最多 50 张、后台预取与准备进度提示）。
 - v2.0.0：虚拟网格 + DOM 池、图片加载调度与取消、滚动暂停过渡、内容坐标框选与自动滚动、删后滚动锚点、卡片 DOM 瘦身、界面重设计、大图左右切换；参考 GitHub 上的 TanStack Virtual、Immich、Lychee、react-cool-virtual、vue-virtual-scroller、Ente 与 Vercel/Linear/shadcn 设计风格。
 - v1.1.0：入口按钮移出左下角并可拖动；删除后重拉服务端列表核对；列表请求带 no-cache；跨世界签名兜底。
@@ -29,22 +27,23 @@
 
 ## 安装与使用
 
-### 方式一：油猴脚本（推荐直接体验）
+### 方式一：便携桌面版（推荐，解压即用）
 
-1. 在 Chrome / Edge 安装 Tampermonkey 或 Violentmonkey
-2. 新建脚本并粘贴本目录 `douyin-emoji-manager.user.js` 全文
-3. 打开并登录 `https://www.douyin.com/`
-4. 点击顶部搜索框左侧的「表情管理」按钮
-
-`@grant none`，运行在页面环境复用登录态；若脚本管理器隔离世界导致请求返回 `blocked`，自动走页面桥接重发已签名请求。
-
-### 方式二：打进便携桌面版
-
-1. 把本目录 `douyin-emoji-manager.user.js` 复制为 `douyin-web-desktop/app/userscripts/21-emoji-manager.js`
-2. 在 `douyin-web-desktop` 目录运行 `scripts/build-portable.ps1`（或直接复用本地构建产物）
-3. 解压生成的 `dist/Douyin-Web-Desktop-Portable.zip`，双击 `DouyinLaunch.exe` 登录抖音即可使用
+1. 从 [最新 Release](https://github.com/yloong0116-png/douyin-web-desktop/releases/latest) 下载 `Douyin-Web-Desktop-Portable.zip`（约 1.3 MB），或本地运行 `scripts/build-portable.ps1` 生成
+2. 双击 `DouyinLaunch.exe`，扫码登录抖音网页版
+3. 点击顶部搜索框左侧的「表情管理」按钮（可按住拖动）
+4. 勾选或拖选后点「删除选中」并确认；点「下载选中」保存到本地（默认自动转 PNG/GIF）；长按卡片拖出到其他应用
 
 依赖系统自带的 WebView2 运行时（Win11 自带），无需安装 Node、Python 或浏览器扩展。
+
+### 方式二：作为油猴脚本使用
+
+1. 在 Chrome / Edge 安装 Tampermonkey 或 Violentmonkey
+2. 新建脚本并粘贴 `douyin-emoji-manager.user.js` 全文
+3. 打开并登录 `https://www.douyin.com/`
+4. 点击顶部「表情管理」按钮
+
+`@grant none`，运行在页面环境复用登录态；若脚本管理器隔离世界导致请求返回 `blocked`，自动走页面桥接重发已签名请求。
 
 ## 操作说明
 
@@ -145,9 +144,9 @@
 
 | 文件 | 说明 |
 |---|---|
-| `douyin-emoji-manager.user.js` | 用户脚本本体（约 141 KB，内置 gifenc 1.0.3 MIT 编码器） |
+| `app/userscripts/21-emoji-manager.js` | 用户脚本本体（约 141 KB，内置 gifenc 1.0.3 MIT 编码器）；独立油猴脚本同名副本为 `douyin-emoji-manager.user.js` |
 | `README.md` | 使用说明 |
 | `OPTIMIZATION_NOTES.md` | 全部接口/性能/UI/下载拖出/格式转换经验、GitHub 研究结论与实测数据 |
 | `THIRD_PARTY_NOTICES.md` | 内嵌 gifenc 的 MIT 许可声明 |
 
-实验目录：`experimental/emoji-manager/`；本地便携构建时复制为 `app/userscripts/21-emoji-manager.js`。
+集成位置：`app/userscripts/21-emoji-manager.js`（构建时由 `scripts/build-portable.ps1` 自动打入便携包）；实验期历史版本保留在 git 历史中。

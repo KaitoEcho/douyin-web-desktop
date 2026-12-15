@@ -2,7 +2,7 @@
 
 ## 本项目自有代码
 
-`src-launcher/`（Rust 启动器）、`app/userscripts/00-gm-shim.js`、`app/userscripts/05-background-manager.js`、`app/userscripts/16-save-video.js`、`app/userscripts/17-glass-nav.js`、`app/userscripts/18-hide-assistant.js`、`app/userscripts/20-layout-lab.js`、`experimental/emoji-manager/douyin-emoji-manager.user.js`（实验性模块）、`scripts/build-portable.ps1`：作者自用项目，未对外声明开源许可证。交付给第三方时按"可本地使用、不可再分发为商业产品"理解，具体条款由作者另行决定。
+`src-launcher/`（Rust 启动器）、`app/userscripts/00-gm-shim.js`、`app/userscripts/05-background-manager.js`、`app/userscripts/16-save-video.js`、`app/userscripts/17-glass-nav.js`、`app/userscripts/18-hide-assistant.js`、`app/userscripts/20-layout-lab.js`、`app/userscripts/21-emoji-manager.js`、`scripts/build-portable.ps1`：作者自用项目，未对外声明开源许可证。交付给第三方时按"可本地使用、不可再分发为商业产品"理解，具体条款由作者另行决定。
 
 ## 内置第三方代码
 
@@ -12,7 +12,7 @@
 | 网页抖音体验增强 (10-frequenk) | 6.1 | Frequenk | **GPL-3.0** | greasyfork.org/scripts/539942 | 允许，须保留声明与源码可得 |
 | 抖音全屏优化 (11-akface) | 1.2.10 | akace | **GPL-3.0** | github.com/akFace/userScript | 允许，须保留声明与源码可得 |
 | Universal Video Sniffer (15) | 22.3 | jw23 | **MIT** | tampermonkey 社区 | 允许，保留版权头 |
-| gifenc | 1.0.3 | Matt DesLauriers | **MIT** | github.com/mattdesl/gifenc | 允许，保留版权头与许可声明（内嵌于实验模块脚本） |
+| gifenc | 1.0.3 | Matt DesLauriers | **MIT** | github.com/mattdesl/gifenc | 允许，保留版权头与许可声明（内嵌于 21-emoji-manager.js） |
 
 ## 未打包的第三方脚本（许可证状态不明）
 

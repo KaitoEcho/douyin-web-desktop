@@ -15,7 +15,7 @@
 | 17-glass-nav.js | 左侧导航隐藏 4 项 | 自有 |
 | 18-hide-assistant.js | 隐藏智能助手悬浮球 | 自有 |
 | 20-layout-lab.js | 布局实验（默认关闭） | 自有 |
-| 21-emoji-manager.js（实验，可选） | 抖音收藏表情包批量管理 v2.2：默认不随主构建注入；源码位于 `experimental/emoji-manager/`，需要时复制为 `app/userscripts/21-emoji-manager.js` 后再打包（该文件名已加入 .gitignore） | 自有 |
+| 21-emoji-manager.js | 抖音收藏表情包批量管理 v2.2（正式内置）：虚拟网格流畅滚动、图片调度、圆圈勾选、拖选、全选、指定与批量删除、删后服务端核对、悬浮按钮可拖动、下载选中（默认自动转 PNG/GIF，可选 WebP 原图 / PNG / JPG / GIF；单张另存为 / 多张选文件夹 / Ctrl+S）、长按拖出到其他应用；详见 `docs/emoji-manager/` | 自有 |
 
 **未包含**：12-douyinplus、13-smartfeed —— 文件头无许可证声明，请按 docs/THIRD_PARTY_DEPENDENCIES.md 自行获取。
 停用脚本：把后缀改成 `.disabled`。

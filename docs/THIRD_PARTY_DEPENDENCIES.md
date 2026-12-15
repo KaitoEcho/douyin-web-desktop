@@ -18,7 +18,7 @@
 | 文件 | 版本 | 许可 | 来源 |
 |---|---|---|---|
 | `00-vue.min.js` | Vue 3 min | MIT | https://unpkg.com/vue@3/dist/vue.global.prod.js |
-| `experimental/emoji-manager/douyin-emoji-manager.user.js` 内嵌 gifenc | 1.0.3（压缩约 9 KB） | MIT | https://github.com/mattdesl/gifenc |
+| `21-emoji-manager.js` 内嵌 gifenc | 1.0.3（压缩约 9 KB） | MIT | https://github.com/mattdesl/gifenc |
 
 ## 包内 Rust 库（编译进 DouyinLaunch.exe）
 

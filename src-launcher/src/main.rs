@@ -669,7 +669,7 @@ fn main() {
     let data_dir = prefs::resolve_data_dir();
     let profile_dir = prefs::resolve_profile_dir(&data_dir);
     let initial_prefs = prefs::read_prefs(&data_dir);
-    prefs::log_line(&data_dir, "boot v2.0 (WebView2 + verbatim userscripts)");
+    prefs::log_line(&data_dir, "boot v2.2 (WebView2 + verbatim userscripts)");
 
     unsafe {
         let hinstance = GetModuleHandleW(None).unwrap_or_default();
