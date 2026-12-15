@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
-use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, HBRUSH};
 use windows::Win32::System::Com::*;
@@ -215,7 +215,6 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
   window.__dySave = function(p) { return rpc('save', p); };
   window.__dyPickDir = function() { return rpc('pickDir', null); };
   window.__dySetDir = function(d) { return rpc('setDir', d); };
-  window.__dyBack = function() { return rpc('back', null); };
   window.__dyHttp = function(o) { return rpc('http', o); };
   var errCount = 0;
   var origErr = console.error, origLog = console.log;
@@ -284,19 +283,17 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
             late_blocks.join("\n")
         )
     };
-    let nav_js = fs::read_to_string(app_dir.join("launcher").join("nav.js")).unwrap_or_default();
-
     prefs::log_line(
         data_dir,
         &format!(
-            "init: nav + early[{}] late[{}]",
+            "init: early[{}] late[{}]",
             early_names.join(","),
             late_names.join(",")
         ),
     );
 
     format!(
-        "window.__DY_PREFS = {prefs_json};\nwindow.__DVD_SAVE_DIR = {save_dir_json};\n{bridge}\n{early_js}\n{late_js}\n{nav_js}\n"
+        "window.__DY_PREFS = {prefs_json};\nwindow.__DVD_SAVE_DIR = {save_dir_json};\n{bridge}\n{early_js}\n{late_js}\n"
     )
 }
 
@@ -404,23 +401,6 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
             };
             if let Some(wv) = state.webview.borrow().as_ref() {
                 send_rpc_reply(wv, rpc_id, true, res_val);
-            }
-        }
-        "back" => {
-            let mut went = false;
-            if let Some(wv) = state.webview.borrow().as_ref() {
-                let mut can_back = BOOL(0);
-                unsafe {
-                    if wv.CanGoBack(&mut can_back).is_ok() && can_back.as_bool() {
-                        went = wv.GoBack().is_ok();
-                    }
-                }
-                if !went {
-                    unsafe {
-                        let _ = wv.ExecuteScript(w!("history.back();"), None);
-                    }
-                }
-                send_rpc_reply(wv, rpc_id, true, json!(went));
             }
         }
         "http" => {

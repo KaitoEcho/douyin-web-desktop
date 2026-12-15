@@ -5,3 +5,6 @@ download-preferences.json
 releases/*.zip
 src-launcher/target/
 dist/
+
+# 实验性表情包脚本仅从 experimental/emoji-manager/ 手动复制使用，不纳入主仓库构建
+app/userscripts/21-emoji-manager.js

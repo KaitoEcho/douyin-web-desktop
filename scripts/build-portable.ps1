@@ -16,12 +16,10 @@ if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
 
 Write-Host '[2/4] Assembling portable directory...'
 New-Item -ItemType Directory -Force -Path (Join-Path $PkgDir 'app\userscripts') | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $PkgDir 'app\launcher') | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $PkgDir 'app\assets') | Out-Null
 
 Copy-Item $ExeSrc (Join-Path $PkgDir 'DouyinLaunch.exe')
 Copy-Item (Join-Path $Root 'app\userscripts\*.js') (Join-Path $PkgDir 'app\userscripts\')
-Copy-Item (Join-Path $Root 'app\launcher\nav.js') (Join-Path $PkgDir 'app\launcher\nav.js')
 Copy-Item (Join-Path $Root 'app\assets\douyin.ico') (Join-Path $PkgDir 'app\assets\douyin.ico')
 
 @"
@@ -31,10 +29,10 @@ Douyin Web Desktop v2.0 便携包
 2. 登录态、下载偏好与日志默认保存在 %LOCALAPPDATA%\DouyinWebDesktop，升级程序不丢登录。
 3. 如需将所有数据保存在便携包同目录（如 U 盘），请在 DouyinLaunch.exe 同级新建一个名为 data 的空文件夹。
 4. 快捷键：
-   - Alt + 左方向键：返回上一页
    - F5：刷新当前页面
    - = ：开关自动跳过直播
-5. 左上角鼠标移入可呼出 返回 / 刷新 / 增强设置 胶囊；右下角 ⬇ 按钮可下载当前作品六类资源。
+5. 右下角：⬇ 按钮可下载当前作品六类资源；其正下方的齿轮按钮是脚本菜单（鼠标靠近右下角才显现），包含问题反馈、视频嗅探、并发下载数设置。
+6. 顶部搜索框左侧「表情管理」按钮（可按住拖动并记住位置）：读取全部收藏表情，支持右上角圆圈勾选、按住左键拖选、全选、指定与批量删除，删除后自动核对服务端结果；支持「下载选中」保存到本地（Ctrl+S 下载，单张另存为、多张选文件夹；格式可选自动 PNG/GIF、WebP 原图、PNG、JPG、GIF，默认自动：静图转 PNG、动图转 GIF），长按卡片约 0.32 秒可拖出到桌面或其他应用（按住已勾选卡片拖出全部选中，最多 50 张，按住 Alt 可立即进入拖拽准备）。
 "@ | Set-Content -Path (Join-Path $PkgDir '使用说明.txt') -Encoding UTF8
 
 Write-Host '[3/4] Creating zip archive...'

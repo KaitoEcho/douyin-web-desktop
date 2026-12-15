@@ -77,16 +77,16 @@
   window.__GM_MENU__ = menu;
   var btn = null, panel = null, btnTimer = null;
 
-  // 左上角竖直排布：返回键 (12,12) 由 nav.js 提供，菜单键放在它正下方，两者都在鼠标靠近时才淡入，
-  // 平时完全隐藏，不遮挡抖音自己的 logo 和侧栏。
-  var ZONE_X = 90, ZONE_Y = 170;
+  // 右下角悬浮菜单键（位于下载按钮正下方）：鼠标靠近右下角时才淡入，
+  // 平时完全隐藏，避免遮挡抖音的左侧导航和顶部功能。
+  var ZONE_R = 110, ZONE_B = 200;
 
   function showBtn(on) {
     if (!btn) return;
     if (on) {
       btn.style.opacity = '.9';
       if (btnTimer) { clearTimeout(btnTimer); btnTimer = null; }
-    } else if (!btnTimer) {
+    } else if (!btnTimer && (!panel || panel.style.display !== 'block')) {
       btnTimer = setTimeout(function () { btn.style.opacity = '0'; btnTimer = null; }, 1200);
     }
   }
@@ -94,7 +94,7 @@
   function renderPanel() {
     if (!panel) {
       panel = document.createElement('div');
-      panel.style.cssText = 'position:fixed;left:12px;top:94px;min-width:180px;max-width:320px;padding:6px;' +
+      panel.style.cssText = 'position:fixed;right:56px;bottom:102px;min-width:180px;max-width:320px;padding:6px;' +
         'background:rgba(20,20,20,.92);color:#fff;border-radius:10px;font:13px/1.6 system-ui,sans-serif;' +
         'z-index:2147483647;box-shadow:0 4px 16px rgba(0,0,0,.45);display:none';
       (document.documentElement).appendChild(panel);
@@ -126,7 +126,7 @@
     btn = document.createElement('div');
     btn.textContent = '\u2699';
     btn.title = '脚本菜单';
-    btn.style.cssText = 'position:fixed;left:12px;top:54px;width:32px;height:32px;line-height:30px;text-align:center;' +
+    btn.style.cssText = 'position:fixed;right:17px;bottom:102px;width:32px;height:32px;line-height:30px;text-align:center;' +
       'font-size:17px;color:#fff;background:rgba(20,20,20,.72);border-radius:50%;cursor:pointer;' +
       'z-index:2147483647;user-select:none;font-family:system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.35);' +
       'opacity:0;transition:opacity .18s';
@@ -139,7 +139,7 @@
     btn.addEventListener('mouseenter', function () { showBtn(true); });
     (document.documentElement).appendChild(btn);
     document.addEventListener('mousemove', function (e) {
-      showBtn(e.clientX < ZONE_X && e.clientY < ZONE_Y);
+      showBtn(e.clientX > window.innerWidth - ZONE_R && e.clientY > window.innerHeight - ZONE_B);
     }, true);
   }
 
