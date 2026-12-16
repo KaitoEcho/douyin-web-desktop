@@ -1,6 +1,6 @@
 # Douyin Web Desktop
 
-把抖音网页版（www.douyin.com）封装成 Windows 桌面窗口：**Rust + WebView2，约 2 MB 单文件 exe，解压双击即用**。当前正式版 **v2.2.1**，正式内置表情包管理 v2.2。
+把抖音网页版（www.douyin.com）封装成 Windows 桌面窗口：**Rust + WebView2，约 2 MB 单文件 exe，解压双击即用**。当前正式版 **v2.2.2**，正式内置表情包管理 v2.2。
 
 不是抖音官方客户端，不修改抖音服务端，仅做本机浏览器外壳与用户脚本增强。
 
@@ -8,7 +8,7 @@
 
 ## 下载
 
-**[⬇ Douyin-Web-Desktop-Portable.zip](https://github.com/yloong0116-png/douyin-web-desktop/releases/latest)**（约 1.2 MB，最新正式版 v2.2.1）
+**[⬇ Douyin-Web-Desktop-Portable.zip](https://github.com/yloong0116-png/douyin-web-desktop/releases/latest)**（约 1.2 MB，最新正式版 v2.2.2）
 
 解压 → 双击 `DouyinLaunch.exe` → 扫码登录。
 
@@ -44,6 +44,13 @@ v2.2.1 针对「双击到首个视频播放」做了实测拆解与优化（WebV
 - **首帧与启动参数**：窗口加 `WS_CLIPCHILDREN`；窗口背景与 WebView2 默认背景统一为深色 `#0F0F10` 消除白闪；采用 wry 同款 `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`、`--no-first-run`、`--no-default-browser-check`，并在 Navigate 前关闭 SmartScreen 信誉检查。
 - **实测占比**：用户脚本执行总耗时约 12ms（早批 2.8ms + 晚批 9.4ms），仅约占总启动 0.2%~0.3%；主要耗时仍是抖音主文档网络（约 1.9~2.8s）、抖音页面自身长任务（约 0.9~1.2s）和首视频缓冲（约 1.0~1.7s）。A/B 禁用 240KB 体验增强或 28KB 嗅探脚本后长任务与首视频时间无明显变化，所以保留这些脚本、不做激进延迟注入。
 - 需要排查时可设环境变量 `DY_STARTUP_TRACE=1`，在 `launcher.log` 查看 `[trace]` 分阶段耗时（默认关闭）。完整数据、GitHub 调研来源与未采用方案见 [`docs/STARTUP_OPTIMIZATION.md`](docs/STARTUP_OPTIMIZATION.md)。
+
+## 下载与稳定性优化（v2.2.2）
+
+- **真实下载反馈**：下载按钮按实际结果显示 `…` → `✓` 并提示「已保存 N 个文件」，失败时给出原因；默认选项保存按 Promise 结果提示成功 / 失败。
+- **多文件并发下载**：图文作品多图按最多 4 线程并发下载，完成后仍按原顺序返回；先写 `.part` 临时文件再改名落盘，失败时清理；解析接口与文件下载各自动重试一次。
+- **文件与网络加固**：文件名过滤所有控制字符、Windows 保留名与结尾点 / 空格；图文按实际 URL 扩展名保存；复用 HTTP Agent，连接超时 15s，每次请求单独设置超时；站内跳转改为 `douyin.com` / `iesdouyin.com` 严格域名白名单，外链只把 http(s) 交给系统浏览器。
+- **脚本与宿主开销**：左侧导航隐藏的 MutationObserver 收缩到导航容器本身；悬浮菜单鼠标移动事件 50ms 节流并支持点击空白 / Esc 关闭面板；布局实验默认关闭时不再全屏自动采样；宿主 `console.log` 先判断前缀再拼接；偏好文件改为临时文件 + 改名原子写，日志写入串行化，退出时显式关闭 WebView2 controller。
 
 ## 设计理念
 
@@ -95,6 +102,10 @@ v2.2.1 针对「双击到首个视频播放」做了实测拆解与优化（WebV
 
 新视频的播放器和地址还没就位时无法锁定作品，脚本会在 400 ms 后自动重试一次。这是有意的保守策略——宁可等 400 ms，也不下错作品。
 
+### 切换「精选 / 直播」时隐藏入口会短暂闪现
+
+点击「精选」「直播」时，抖音会重新渲染左侧导航，被隐藏的四个入口（AI抖音 / 放映厅 / 短剧 / 小游戏）可能先露出 1 帧左右再消失。隐藏逻辑本身仍然生效，这是导航脚本在节点重渲染后才匹配隐藏的固有延迟，不影响其他路由。
+
 ### 表情包管理与格式转换
 
 - 动图转 GIF 依赖 Chromium 的 `ImageDecoder`；缺少该能力的环境下静图仍可转 PNG/JPG，动图会回退保存原 WebP 并提示原因。
@@ -104,6 +115,7 @@ v2.2.1 针对「双击到首个视频播放」做了实测拆解与优化（WebV
 
 ## 更新记录与版本演进
 
+- **v2.2.2（2026-12-16，正式版）**：下载按钮真实反馈与默认选项保存结果提示；图文多文件最多 4 线程并发下载、`.part` 原子落盘、解析与下载各重试一次；文件名 Windows 保留名 / 控制字符过滤；站内跳转严格域名白名单；左侧导航观察器收缩、悬浮菜单事件节流与面板关闭、布局实验默认不采样、宿主日志转发与偏好 / 日志写入加固。
 - **v2.2.1（2026-12-16，正式版）**：启动优化。后台预读并构建用户脚本 bundle（Navigate 提前约 100ms）；移除未使用的 Vue 2.7.16 运行时（注入体积 -18.6%，早批执行 8.6ms → 2.8ms）；窗口 `WS_CLIPCHILDREN` + 深色默认背景消除白闪；wry 同款浏览器启动参数并关闭 SmartScreen 信誉检查；新增 `DY_STARTUP_TRACE` 启动打点与 `docs/STARTUP_OPTIMIZATION.md`。
 - **v2.2.0（2026-12-16，正式版）**：表情包管理 v2.2 转正并正式内置进便携包（虚拟网格、批量删除核对、下载自动转 PNG/GIF、长按拖出）；脚本菜单移到右下角下载按钮下方；移除左上角返回箭头与 `nav.js`；清理 1.x 遗留文档、报告、备份与旧 Node 启动文件；README 补充设计理念与路线图。
 - **v2.0.0（2026-12-08）**：从 1.x（Node + Playwright + Chrome，包体约 242 MB、宿主约 190 MB）重构为 Rust + WebView2：宿主约 7 MB、单 exe 约 2 MB、包体约 1.2 MB；不再经过 Playwright/CDP 记录；用户脚本原样注入（`app/userscripts/` 按文件名排序，`00-*` 为早批）；`GM_xmlhttpRequest` 与二进制请求由 Rust 侧跨域桥接；最小化暂停并切低内存。

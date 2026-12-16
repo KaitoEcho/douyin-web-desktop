@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static LOG_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -129,11 +132,18 @@ pub fn read_prefs(data_dir: &Path) -> Prefs {
 pub fn write_prefs(data_dir: &Path, prefs: &Prefs) -> Result<(), String> {
     fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
     let json = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
-    fs::write(prefs_path(data_dir), json).map_err(|e| e.to_string())
+    let target = prefs_path(data_dir);
+    let tmp = data_dir.join(format!("download-preferences.{}.tmp", std::process::id()));
+    fs::write(&tmp, &json).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::rename(&tmp, &target) {
+        let _ = fs::remove_file(&tmp);
+        fs::write(&target, json).map_err(|e2| format!("{e}; fallback: {e2}"))?;
+    }
+    Ok(())
 }
 
 pub fn log_line(data_dir: &Path, msg: &str) {
-    let _ = fs::create_dir_all(data_dir);
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let log_file = data_dir.join("launcher.log");
     // 日志超过 2MB 自动轮转，防止长期运行膨胀
     if let Ok(meta) = fs::metadata(&log_file) {
@@ -145,7 +155,15 @@ pub fn log_line(data_dir: &Path, msg: &str) {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log_file) {
+    let open_res = OpenOptions::new().create(true).append(true).open(&log_file);
+    let file = match open_res {
+        Ok(f) => Ok(f),
+        Err(_) => {
+            let _ = fs::create_dir_all(data_dir);
+            OpenOptions::new().create(true).append(true).open(&log_file)
+        }
+    };
+    if let Ok(mut f) = file {
         let _ = writeln!(f, "[{ts}] {msg}");
     }
 }

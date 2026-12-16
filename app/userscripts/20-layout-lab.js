@@ -1,4 +1,4 @@
-/* 布局实验室 v2.0 —— LAB_R（默认关闭）
+/* 布局实验室 v2.1 —— LAB_R（默认关闭）
  *
  * 目标定位（v2 修正）：不再按 class 名查询。以当前 .xgplayer 为起点逐层向上，
  * 只认「是 .xgplayer 的真实祖先」且同时满足：
@@ -8,13 +8,14 @@
  * 多个候选 → 拒绝操作并输出候选列表；找不到 → 记录定位失败，不改任何元素。
  *
  * enable/disable 绑定同一个元素引用，重复调用不覆盖首次保存的原始值。
- * sampleR() 只读，供人工进全屏后采样。
+ * sampleR() 只读，供人工进全屏后采样；默认关闭时不再在每次全屏切换自动采样。
  */
 (function () {
   'use strict';
   if (window.top !== window.self) return;
 
   var KEY = 'dy-lab-R';
+  var SAMPLE_KEY = 'dy-lab-sample';
   var seq = 0;
   var S = { on: false, id: '', el: null, inlineVal: '', inlinePrio: '', computedBefore: '' };
 
@@ -135,8 +136,18 @@
     state: function () { return { R: S.on, id: S.id, connected: S.el ? S.el.isConnected : null, was: S.computedBefore }; }
   };
 
-  // 被动监听：进入/退出全屏时自动采样两次（只读，不改样式）
+  function shouldAutoSample() {
+    if (S.on) return true;
+    try {
+      return localStorage.getItem(KEY) === '1' || localStorage.getItem(SAMPLE_KEY) === '1';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // 仅在实验开启或手动启用 dy-lab-sample 时监听全屏采样，避免默认关闭状态产生多余回流与日志 IPC
   document.addEventListener('fullscreenchange', function () {
+    if (!shouldAutoSample()) return;
     console.log('[DouyinSave] fullscreenchange fullscreen=' + !!document.fullscreenElement);
     setTimeout(function () { sampleR(); }, 600);
     setTimeout(function () { sampleR(); }, 2500);
@@ -150,5 +161,5 @@
     }
   } catch (e) {}
 
-  console.log('[DouyinSave] layoutlab v2.0 loaded (default off)');
+  console.log('[DouyinSave] layoutlab v2.1 loaded (default off)');
 })();

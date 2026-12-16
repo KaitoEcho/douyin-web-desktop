@@ -3,7 +3,7 @@
   'use strict';
   if (window.top !== window.self) return;
   if (window.__GM_SHIM__) return;
-  window.__GM_SHIM__ = '1.1';
+  window.__GM_SHIM__ = '1.2';
 
   var P = 'gmshim:';
 
@@ -47,7 +47,9 @@
           var bin = atob(res.base64 || '');
           var u8 = new Uint8Array(bin.length);
           for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-          var out = rt === 'blob' ? new Blob([u8]) : u8.buffer;
+          var out = rt === 'blob'
+            ? new Blob([u8], res.contentType ? { type: res.contentType } : undefined)
+            : u8.buffer;
           if (o.onload) o.onload({ status: res.status || 200, statusText: res.statusText || '', response: out, responseText: '', finalUrl: res.finalUrl || o.url });
         } else {
           if (o.onload) o.onload({ status: res.status || 200, statusText: res.statusText || '', responseText: res.responseText || '', response: res.responseText || '', finalUrl: res.finalUrl || o.url });
@@ -58,9 +60,11 @@
     var opts = { method: o.method || 'GET', headers: o.headers || {} };
     if (o.data) opts.body = o.data;
     if (o.responseType === 'blob') {
-      fetch(o.url, opts).then(function (r) { return r.blob(); })
-        .then(function (b) { if (!aborted && o.onload) o.onload({ status: 200, response: b, responseText: '', finalUrl: o.url }); })
-        .catch(function (e) { if (!aborted && o.onerror) o.onerror(e); });
+      fetch(o.url, opts).then(function (r) {
+        return r.blob().then(function (b) { return { r: r, b: b }; });
+      }).then(function (x) {
+        if (!aborted && o.onload) o.onload({ status: x.r.status, statusText: x.r.statusText, response: x.b, responseText: '', finalUrl: x.r.url || o.url });
+      }).catch(function (e) { if (!aborted && o.onerror) o.onerror(e); });
     } else {
       fetch(o.url, opts)
         .then(function (r) { return r.text().then(function (t) { return { r: r, t: t }; }); })
@@ -80,14 +84,23 @@
   // 右下角悬浮菜单键（位于下载按钮正下方）：鼠标靠近右下角时才淡入，
   // 平时完全隐藏，避免遮挡抖音的左侧导航和顶部功能。
   var ZONE_R = 110, ZONE_B = 200;
+  var winW = window.innerWidth, winH = window.innerHeight;
+  var lastInside = false, lastMoveTs = 0;
 
   function showBtn(on) {
     if (!btn) return;
     if (on) {
-      btn.style.opacity = '.9';
+      if (btn.style.opacity !== '.9') btn.style.opacity = '.9';
       if (btnTimer) { clearTimeout(btnTimer); btnTimer = null; }
     } else if (!btnTimer && (!panel || panel.style.display !== 'block')) {
       btnTimer = setTimeout(function () { btn.style.opacity = '0'; btnTimer = null; }, 1200);
+    }
+  }
+
+  function closePanel() {
+    if (panel && panel.style.display === 'block') {
+      panel.style.display = 'none';
+      if (!lastInside) showBtn(false);
     }
   }
 
@@ -97,6 +110,7 @@
       panel.style.cssText = 'position:fixed;right:56px;bottom:102px;min-width:180px;max-width:320px;padding:6px;' +
         'background:rgba(20,20,20,.92);color:#fff;border-radius:10px;font:13px/1.6 system-ui,sans-serif;' +
         'z-index:2147483647;box-shadow:0 4px 16px rgba(0,0,0,.45);display:none';
+      panel.addEventListener('click', function (ev) { ev.stopPropagation(); });
       (document.documentElement).appendChild(panel);
     }
     panel.textContent = '';
@@ -114,7 +128,7 @@
       it.addEventListener('mouseleave', function () { it.style.background = 'transparent'; });
       it.addEventListener('click', function (ev) {
         ev.stopPropagation();
-        panel.style.display = 'none';
+        closePanel();
         try { m.fn(); } catch (err) { console.warn('[gm-shim] menu error', err); }
       });
       panel.appendChild(it);
@@ -136,16 +150,34 @@
       renderPanel();
       panel.style.display = panel.style.display === 'block' ? 'none' : 'block';
     });
-    btn.addEventListener('mouseenter', function () { showBtn(true); });
+    btn.addEventListener('mouseenter', function () { lastInside = true; showBtn(true); });
     (document.documentElement).appendChild(btn);
+
+    window.addEventListener('resize', function () {
+      winW = window.innerWidth;
+      winH = window.innerHeight;
+    }, { passive: true });
+
     document.addEventListener('mousemove', function (e) {
-      showBtn(e.clientX > window.innerWidth - ZONE_R && e.clientY > window.innerHeight - ZONE_B);
-    }, true);
+      var now = performance.now();
+      if (now - lastMoveTs < 50) return;
+      lastMoveTs = now;
+      var inside = e.clientX > winW - ZONE_R && e.clientY > winH - ZONE_B;
+      if (inside !== lastInside) {
+        lastInside = inside;
+        showBtn(inside);
+      }
+    }, { capture: true, passive: true });
+
+    document.addEventListener('click', function () { closePanel(); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') closePanel();
+    });
   }
 
   function renderMenu() {
     if (!menu.length) return;
-    if (document.documentElement) ensureButton(); else document.addEventListener('DOMContentLoaded', ensureButton);
+    if (document.documentElement) ensureButton(); else document.addEventListener('DOMContentLoaded', ensureButton, { once: true });
     if (panel && panel.style.display === 'block') renderPanel();
   }
 

@@ -36,6 +36,15 @@ const WINDOW_TITLE: PCWSTR = w!("抖音");
 const TARGET_URL: &str = "https://www.douyin.com/?recommend=1";
 const WM_APP_POST_JSON: u32 = WM_APP + 1;
 static TRACE_T0: OnceLock<Instant> = OnceLock::new();
+static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn shared_http_agent() -> &'static ureq::Agent {
+    HTTP_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(15))
+            .build()
+    })
+}
 
 fn trace_enabled() -> bool {
     static EN: OnceLock<bool> = OnceLock::new();
@@ -76,8 +85,10 @@ fn post_json_to_ui(hwnd_raw: usize, val: Value) {
     let boxed = Box::new(json_str);
     let ptr = Box::into_raw(boxed) as isize;
     let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
-    unsafe {
-        let _ = PostMessageW(Some(hwnd), WM_APP_POST_JSON, WPARAM(0), LPARAM(ptr));
+    if unsafe { PostMessageW(Some(hwnd), WM_APP_POST_JSON, WPARAM(0), LPARAM(ptr)) }.is_err() {
+        unsafe {
+            drop(Box::from_raw(ptr as *mut String));
+        }
     }
 }
 
@@ -87,6 +98,28 @@ fn send_rpc_reply(webview: &ICoreWebView2, id: u64, ok: bool, result: Value) {
     unsafe {
         let _ = webview.PostWebMessageAsJson(&s);
     }
+}
+
+fn is_douyin_url(uri: &str) -> bool {
+    let rest = uri
+        .strip_prefix("https://")
+        .or_else(|| uri.strip_prefix("http://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    host == "douyin.com"
+        || host.ends_with(".douyin.com")
+        || host == "iesdouyin.com"
+        || host.ends_with(".iesdouyin.com")
 }
 
 fn set_memory_target_low(webview: &ICoreWebView2, low: bool) {
@@ -131,11 +164,10 @@ fn validate_writable_dir(dir: &str) -> std::result::Result<(), String> {
 
 fn execute_http(req: HttpReq) -> std::result::Result<Value, String> {
     let timeout_ms = req.timeout.unwrap_or(60000).clamp(1000, 120000);
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_millis(timeout_ms))
-        .build();
     let method = req.method.as_deref().unwrap_or("GET").to_ascii_uppercase();
-    let mut r = agent.request(&method, &req.url);
+    let mut r = shared_http_agent()
+        .request(&method, &req.url)
+        .timeout(Duration::from_millis(timeout_ms));
     if let Some(hdrs) = &req.headers {
         for (k, v) in hdrs {
             r = r.set(k, v);
@@ -153,6 +185,7 @@ fn execute_http(req: HttpReq) -> std::result::Result<Value, String> {
     let status = resp.status();
     let status_text = resp.status_text().to_string();
     let final_url = resp.get_url().to_string();
+    let content_type = resp.content_type().to_string();
     let rt = req.response_type.as_deref().unwrap_or("text");
     if rt == "blob" || rt == "arraybuffer" {
         let mut buf = Vec::new();
@@ -166,7 +199,7 @@ fn execute_http(req: HttpReq) -> std::result::Result<Value, String> {
             "statusText": status_text,
             "finalUrl": final_url,
             "base64": b64,
-            "contentType": ""
+            "contentType": content_type
         }))
     } else {
         let text = resp.into_string().map_err(|e| e.to_string())?;
@@ -174,6 +207,7 @@ fn execute_http(req: HttpReq) -> std::result::Result<Value, String> {
             "status": status,
             "statusText": status_text,
             "finalUrl": final_url,
+            "contentType": content_type,
             "responseText": text
         }))
     }
@@ -242,8 +276,10 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
     return origErr.apply(console, arguments);
   };
   console.log = function() {
-    var s = [].slice.call(arguments).join(' ');
-    if (s.indexOf('[DouyinSave]') === 0 || s.indexOf('[inject') === 0 || s.indexOf('[gm-shim]') === 0) sendLog('console: ' + s);
+    var first = arguments[0];
+    if (typeof first === 'string' && (first.indexOf('[DouyinSave]') === 0 || first.indexOf('[inject') === 0 || first.indexOf('[gm-shim]') === 0)) {
+      sendLog('console: ' + (arguments.length === 1 ? first : [].slice.call(arguments).join(' ')));
+    }
     return origLog.apply(console, arguments);
   };
 })();
@@ -264,6 +300,7 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
     let mut late_blocks = Vec::new();
     let mut early_names = Vec::new();
     let mut late_names = Vec::new();
+    let mut total_bytes: usize = bridge.len() + 4096;
 
     for p in files {
         let name = p
@@ -282,10 +319,10 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
             )
         } else {
             format!(
-                "(function(){{try{{\n{code}\n;}}catch(e){{console.error(\"[inject {}] {name}\",e)}}}})();",
-                kind
+                "(function(){{try{{\n{code}\n;}}catch(e){{console.error(\"[inject {kind}] {name}\",e)}}}})();"
             )
         };
+        total_bytes += wrapped.len() + 1;
         if is_early {
             early_names.push(name);
             early_blocks.push(wrapped);
@@ -333,9 +370,21 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
         ),
     );
 
-    format!(
-        "window.__DY_PREFS = {prefs_json};\nwindow.__DVD_SAVE_DIR = {save_dir_json};\n{bridge}\n{trace_fn}\n{early_js}\n{late_js}\n"
-    )
+    let mut out = String::with_capacity(total_bytes);
+    out.push_str("window.__DY_PREFS = ");
+    out.push_str(&prefs_json);
+    out.push_str(";\nwindow.__DVD_SAVE_DIR = ");
+    out.push_str(&save_dir_json);
+    out.push_str(";\n");
+    out.push_str(bridge);
+    out.push('\n');
+    out.push_str(trace_fn);
+    out.push('\n');
+    out.push_str(&early_js);
+    out.push('\n');
+    out.push_str(&late_js);
+    out.push('\n');
+    out
 }
 
 fn handle_web_message(state: &Rc<AppState>, raw: &str) {
@@ -369,7 +418,11 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
             };
             let hwnd_raw = state.hwnd.0 as usize;
             let data_dir = state.data_dir.clone();
-            let prefs_snap = state.prefs.lock().unwrap().clone();
+            let prefs_snap = state
+                .prefs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             std::thread::spawn(move || {
                 let res = downloader::execute_save(req, &prefs_snap, &data_dir);
                 post_json_to_ui(
@@ -384,7 +437,7 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
                 .and_then(|v| v.as_str())
                 .unwrap_or("{}");
             let ok = if let Ok(mut next) = serde_json::from_str::<prefs::Prefs>(payload_str) {
-                let mut guard = state.prefs.lock().unwrap();
+                let mut guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
                 if next.save_dir.is_none() {
                     next.save_dir = guard.save_dir.clone();
                 }
@@ -403,7 +456,10 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
             let picked = pick_folder_dialog(state.hwnd);
             prefs::log_line(
                 &state.data_dir,
-                &format!("[dir] pick -> {}", picked.as_deref().unwrap_or("(cancelled)")),
+                &format!(
+                    "[dir] pick -> {}",
+                    picked.as_deref().unwrap_or("(cancelled)")
+                ),
             );
             if let Some(wv) = state.webview.borrow().as_ref() {
                 send_rpc_reply(wv, rpc_id, true, json!(picked));
@@ -421,7 +477,7 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
             } else {
                 match validate_writable_dir(&dir_input) {
                     Ok(()) => {
-                        let mut g = state.prefs.lock().unwrap();
+                        let mut g = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
                         g.save_dir = Some(dir_input.clone());
                         let ok = prefs::write_prefs(&state.data_dir, &g).is_ok();
                         prefs::log_line(
@@ -435,7 +491,10 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
                         }
                     }
                     Err(err) => {
-                        prefs::log_line(&state.data_dir, &format!("[dir] invalid {dir_input} {err}"));
+                        prefs::log_line(
+                            &state.data_dir,
+                            &format!("[dir] invalid {dir_input} {err}"),
+                        );
                         json!({ "ok": false, "err": err })
                     }
                 }
@@ -446,6 +505,9 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
         }
         "http" => {
             let Some(payload) = msg.get("payload").cloned() else {
+                if let Some(wv) = state.webview.borrow().as_ref() {
+                    send_rpc_reply(wv, rpc_id, false, json!("missing http payload"));
+                }
                 return;
             };
             let Ok(req) = serde_json::from_value::<HttpReq>(payload) else {
@@ -515,7 +577,12 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
 
                     unsafe {
                         if let Ok(c2) = ctrl.cast::<ICoreWebView2Controller2>() {
-                            let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0x0F, G: 0x0F, B: 0x10 });
+                            let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                                A: 255,
+                                R: 0x0F,
+                                G: 0x0F,
+                                B: 0x10,
+                            });
                         }
                         let mut rc = RECT::default();
                         let _ = GetClientRect(state_ctrl.hwnd, &mut rc);
@@ -536,7 +603,7 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                     let init_js = match state_ctrl.init_script.borrow_mut().take() {
                         Some(handle) => handle.join().unwrap_or_default(),
                         None => {
-                            let g = state_ctrl.prefs.lock().unwrap();
+                            let g = state_ctrl.prefs.lock().unwrap_or_else(|e| e.into_inner());
                             build_init_script(&app_dir_c, &g, &state_ctrl.data_dir)
                         }
                     };
@@ -550,11 +617,17 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                             Ok(())
                         }),
                     );
-                    trace(&state_ctrl.data_dir, &format!("init script built bytes={}", init_len));
+                    trace(
+                        &state_ctrl.data_dir,
+                        &format!("init script built bytes={init_len}"),
+                    );
                     unsafe {
                         let _ = wv.AddScriptToExecuteOnDocumentCreated(&init_h, &add_handler);
                     }
-                    trace(&state_ctrl.data_dir, "AddScriptToExecuteOnDocumentCreated requested");
+                    trace(
+                        &state_ctrl.data_dir,
+                        "AddScriptToExecuteOnDocumentCreated requested",
+                    );
 
                     let state_msg = state_ctrl.clone();
                     let mut msg_token = 0i64;
@@ -563,10 +636,11 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                             if let Some(args) = args {
                                 let mut pw = PWSTR::null();
                                 if unsafe { args.TryGetWebMessageAsString(&mut pw) }.is_ok() {
-                                    if let Ok(s) = unsafe { pw.to_string() } {
+                                    let msg = unsafe { pw.to_string() };
+                                    unsafe { CoTaskMemFree(Some(pw.0 as *const _)) };
+                                    if let Ok(s) = msg {
                                         handle_web_message(&state_msg, &s);
                                     }
-                                    unsafe { CoTaskMemFree(Some(pw.0 as *const _)) };
                                 }
                             }
                             Ok(())
@@ -582,17 +656,20 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                             let Some(args) = args else { return Ok(()) };
                             let mut pw = PWSTR::null();
                             if unsafe { args.Uri(&mut pw) }.is_ok() {
-                                if let Ok(uri) = unsafe { pw.to_string() } {
-                                    unsafe { CoTaskMemFree(Some(pw.0 as *const _)) };
+                                let uri_res = unsafe { pw.to_string() };
+                                unsafe { CoTaskMemFree(Some(pw.0 as *const _)) };
+                                if let Ok(uri) = uri_res {
                                     let _ = unsafe { args.SetHandled(true) };
-                                    if uri.contains("douyin.com") || uri.contains("iesdouyin.com") {
+                                    if is_douyin_url(&uri) {
                                         if let Some(wv) = sender {
                                             let u = HSTRING::from(uri);
                                             unsafe {
                                                 let _ = wv.Navigate(&u);
                                             }
                                         }
-                                    } else {
+                                    } else if uri.starts_with("https://")
+                                        || uri.starts_with("http://")
+                                    {
                                         let u = HSTRING::from(uri);
                                         unsafe {
                                             ShellExecuteW(
@@ -622,29 +699,38 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                             trace(&d1, "event NavigationStarting");
                             Ok(())
                         }));
-                        unsafe { let _ = wv.add_NavigationStarting(&h_ns, &mut tok_ns); }
+                        unsafe {
+                            let _ = wv.add_NavigationStarting(&h_ns, &mut tok_ns);
+                        }
                         let d2 = state_ctrl.data_dir.clone();
                         let mut tok_cl = 0i64;
                         let h_cl = ContentLoadingEventHandler::create(Box::new(move |_, _| {
                             trace(&d2, "event ContentLoading");
                             Ok(())
                         }));
-                        unsafe { let _ = wv.add_ContentLoading(&h_cl, &mut tok_cl); }
+                        unsafe {
+                            let _ = wv.add_ContentLoading(&h_cl, &mut tok_cl);
+                        }
                         let d3 = state_ctrl.data_dir.clone();
                         let mut tok_nc = 0i64;
                         let h_nc = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
                             trace(&d3, "event NavigationCompleted");
                             Ok(())
                         }));
-                        unsafe { let _ = wv.add_NavigationCompleted(&h_nc, &mut tok_nc); }
+                        unsafe {
+                            let _ = wv.add_NavigationCompleted(&h_nc, &mut tok_nc);
+                        }
                         if let Ok(wv2) = wv.cast::<ICoreWebView2_2>() {
                             let d4 = state_ctrl.data_dir.clone();
                             let mut tok_dc = 0i64;
-                            let h_dc = DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
-                                trace(&d4, "event DOMContentLoaded");
-                                Ok(())
-                            }));
-                            unsafe { let _ = wv2.add_DOMContentLoaded(&h_dc, &mut tok_dc); }
+                            let h_dc =
+                                DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                                    trace(&d4, "event DOMContentLoaded");
+                                    Ok(())
+                                }));
+                            unsafe {
+                                let _ = wv2.add_DOMContentLoaded(&h_dc, &mut tok_dc);
+                            }
                         }
                     }
                     trace(&state_ctrl.data_dir, "Navigate requested");
@@ -675,7 +761,10 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
             &handler,
         );
     }
-    trace(&state.data_dir, "CreateCoreWebView2EnvironmentWithOptions requested");
+    trace(
+        &state.data_dir,
+        "CreateCoreWebView2EnvironmentWithOptions requested",
+    );
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -730,6 +819,15 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                if let Some(ctrl) = state.controller.borrow_mut().take() {
+                    unsafe {
+                        let _ = ctrl.Close();
+                    }
+                }
+                *state.webview.borrow_mut() = None;
+            }
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -739,8 +837,11 @@ unsafe extern "system" fn wnd_proc(
 
 fn focus_existing_instance() -> bool {
     unsafe {
-        let _mutex = CreateMutexW(None, false, w!("Local\\DouyinWebDesktop_SingleInstance_V2"));
+        let mutex = CreateMutexW(None, false, w!("Local\\DouyinWebDesktop_SingleInstance_V2"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(h) = mutex {
+                let _ = CloseHandle(h);
+            }
             if let Ok(existing) = FindWindowW(WINDOW_CLASS, WINDOW_TITLE) {
                 if !existing.is_invalid() {
                     let _ = ShowWindow(existing, SW_RESTORE);
@@ -768,7 +869,7 @@ fn main() {
     let data_dir = prefs::resolve_data_dir();
     let profile_dir = prefs::resolve_profile_dir(&data_dir);
     let initial_prefs = prefs::read_prefs(&data_dir);
-    prefs::log_line(&data_dir, "boot v2.2.1 (WebView2 + verbatim userscripts)");
+    prefs::log_line(&data_dir, "boot v2.2.2 (WebView2 + verbatim userscripts)");
     trace(&data_dir, "main start: dirs+prefs ready");
 
     // Build the document-start bundle off the UI thread while WebView2 boots.

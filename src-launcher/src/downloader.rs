@@ -3,13 +3,26 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PARSE_API: &str = "https://parse.rcuts.com:8443/v1/parse";
 const UA_IOS: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 13_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 aweme_8.3.1 JsSdk/2.0 NetType/WIFI Channel/App Store ByteLocale/zh Region/CN";
 const UA_PC: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const MAX_CONCURRENT_DOWNLOADS: usize = 4;
+
+static SHARED_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn http_agent() -> &'static ureq::Agent {
+    SHARED_AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(15))
+            .build()
+    })
+}
 
 #[derive(Debug, Deserialize)]
 pub struct SaveRequest {
@@ -28,21 +41,65 @@ pub struct SaveResult {
     pub error: Option<String>,
 }
 
+fn is_windows_reserved_name(s: &str) -> bool {
+    let upper = s.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn sanitize(s: &str) -> String {
     let cleaned: String = s
         .chars()
-        .map(|c| match c {
-            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\r' | '\n' | '\t' => ' ',
-            _ => c,
+        .map(|c| {
+            if c.is_control()
+                || matches!(
+                    c,
+                    '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                )
+            {
+                ' '
+            } else {
+                c
+            }
         })
         .collect();
-    cleaned
+    let mut out: String = cleaned
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
         .take(60)
-        .collect()
+        .collect();
+    while out.ends_with('.') || out.ends_with(' ') {
+        out.pop();
+    }
+    if is_windows_reserved_name(&out) {
+        out.push('_');
+    }
+    out
 }
 
 fn ext_of(url: &str) -> &'static str {
@@ -72,44 +129,56 @@ fn format_stamp() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // 简洁 UTC 时间戳或秒数编码
     format!("{secs}")
 }
 
 fn parse_once(aweme_id: &str, quality: &str) -> Result<Value, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(25))
-        .build();
     let body = serde_json::json!({
         "url": format!("https://www.douyin.com/video/{aweme_id}"),
         "sv": "1",
         "client": "ios-shortcut",
         "quality": quality,
     });
-    let resp = agent
-        .post(PARSE_API)
-        .set("Content-Type", "application/json")
-        .set("User-Agent", UA_IOS)
-        .send_json(body)
-        .map_err(|e| format!("parse http: {e}"))?;
-    let j: Value = resp
-        .into_json()
-        .map_err(|e| format!("invalid json: {e}"))?;
-    let code = j.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
-    if code != 0 || j.get("data").is_none() {
-        let msg = j.get("msg").and_then(|v| v.as_str()).unwrap_or("");
-        return Err(format!("code={code} {msg}"));
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        let resp = match http_agent()
+            .post(PARSE_API)
+            .timeout(Duration::from_secs(25))
+            .set("Content-Type", "application/json")
+            .set("User-Agent", UA_IOS)
+            .send_json(body.clone())
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("parse http: {e}");
+                continue;
+            }
+        };
+        let j: Value = match resp.into_json() {
+            Ok(v) => v,
+            Err(e) => {
+                last_err = format!("invalid json: {e}");
+                continue;
+            }
+        };
+        let code = j.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+        if code != 0 || j.get("data").is_none() {
+            let msg = j.get("msg").and_then(|v| v.as_str()).unwrap_or("");
+            return Err(format!("code={code} {msg}"));
+        }
+        return Ok(j.get("data").cloned().unwrap_or(Value::Null));
     }
-    Ok(j.get("data").cloned().unwrap_or(Value::Null))
+    Err(last_err)
 }
 
-/// 流式下载直接写盘，不在内存中缓冲整段视频
-fn download_stream(url: &str, dest: &Path) -> Result<u64, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(120))
-        .build();
-    let resp = agent
+/// 流式下载直接写临时 .part 文件，成功后原子重命名，不在内存中缓冲整段视频
+fn download_stream_once(url: &str, dest: &Path) -> Result<u64, String> {
+    let resp = http_agent()
         .get(url)
+        .timeout(Duration::from_secs(120))
         .set("Referer", "https://www.douyin.com/")
         .set("User-Agent", UA_PC)
         .call()
@@ -117,10 +186,38 @@ fn download_stream(url: &str, dest: &Path) -> Result<u64, String> {
     if resp.status() < 200 || resp.status() >= 300 {
         return Err(format!("http {}", resp.status()));
     }
+    let part = PathBuf::from(format!("{}.part", dest.to_string_lossy()));
     let mut reader = resp.into_reader();
-    let mut file = File::create(dest).map_err(|e| format!("create file: {e}"))?;
-    let bytes = io::copy(&mut reader, &mut file).map_err(|e| format!("write: {e}"))?;
-    Ok(bytes)
+    let copy_res = (|| -> Result<u64, String> {
+        let file = File::create(&part).map_err(|e| format!("create file: {e}"))?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        let bytes = io::copy(&mut reader, &mut writer).map_err(|e| format!("write: {e}"))?;
+        writer.flush().map_err(|e| format!("flush: {e}"))?;
+        Ok(bytes)
+    })();
+    match copy_res {
+        Ok(bytes) => {
+            if let Err(e) = fs::rename(&part, dest) {
+                let _ = fs::remove_file(&part);
+                return Err(format!("rename: {e}"));
+            }
+            Ok(bytes)
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&part);
+            Err(e)
+        }
+    }
+}
+
+fn download_stream(url: &str, dest: &Path) -> Result<u64, String> {
+    match download_stream_once(url, dest) {
+        Ok(bytes) => Ok(bytes),
+        Err(first_err) => {
+            std::thread::sleep(Duration::from_millis(400));
+            download_stream_once(url, dest).map_err(|e| format!("{first_err}; retry: {e}"))
+        }
+    }
 }
 
 pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveResult {
@@ -161,7 +258,11 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
 
     let got_id = d
         .get("id")
-        .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string())))
+        .and_then(|v| {
+            v.as_str()
+                .map(|s| s.to_string())
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+        })
         .unwrap_or_default();
     if !got_id.is_empty() && got_id != id {
         log_line(data_dir, &format!("{tag} ABORT id mismatch {got_id} != {id}"));
@@ -180,7 +281,11 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
         if let Ok(d2) = parse_once(&id, &top) {
             let id2 = d2
                 .get("id")
-                .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string())))
+                .and_then(|v| {
+                    v.as_str()
+                        .map(|s| s.to_string())
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                })
                 .unwrap_or_default();
             if id2 == id {
                 d = d2;
@@ -199,7 +304,11 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
         .to_string();
     let base = {
         let s = sanitize(&title);
-        if s.is_empty() { "douyin".to_string() } else { s }
+        if s.is_empty() {
+            "douyin".to_string()
+        } else {
+            s
+        }
     };
     let stamp = format_stamp();
     let dir_str = resolve_save_dir(prefs);
@@ -242,6 +351,7 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
     imgs.sort_by_key(|x| x.0);
 
     let is_image_post = item_type != "video" && !imgs.is_empty();
+    let first_img_ext = imgs.first().map(|(_, u)| ext_of(u)).unwrap_or(".jpg");
     let mut stem = format!("{base}_{stamp}");
     for k in 0..100 {
         let cand = if k == 0 {
@@ -249,10 +359,11 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
         } else {
             format!("{stem}_{k}")
         };
-        let probe = dir.join(format!(
-            "{cand}{}",
-            if is_image_post { "_01.jpg" } else { ".mp4" }
-        ));
+        let probe = dir.join(if is_image_post {
+            format!("{cand}_01{first_img_ext}")
+        } else {
+            format!("{cand}.mp4")
+        });
         if !probe.exists() {
             stem = cand;
             break;
@@ -265,13 +376,18 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
     if sel.contains("media") {
         if is_image_post {
             for (i, (_, u)) in imgs.iter().enumerate() {
-                jobs.push((format!("{stem}_{:02}.jpg", i + 1), u.clone()));
+                jobs.push((format!("{stem}_{:02}{}", i + 1, ext_of(u)), u.clone()));
             }
         } else {
             let v_url = d
                 .get("video")
                 .and_then(|v| v.as_str())
-                .or_else(|| medias.first().and_then(|m| m.get("url")).and_then(|v| v.as_str()))
+                .or_else(|| {
+                    medias
+                        .first()
+                        .and_then(|m| m.get("url"))
+                        .and_then(|v| v.as_str())
+                })
                 .unwrap_or("");
             if !v_url.is_empty() {
                 jobs.push((format!("{stem}.mp4"), v_url.to_string()));
@@ -292,7 +408,11 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
     }
 
     if sel.contains("cover") {
-        if let Some(cu) = d.get("cover").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(cu) = d
+            .get("cover")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             jobs.push((format!("{stem}_cover{}", ext_of(cu)), cu.to_string()));
         }
     }
@@ -329,18 +449,58 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
         };
     }
 
-    let mut files = Vec::new();
-    for (name, url) in jobs {
-        let dest = dir.join(&name);
-        match download_stream(&url, &dest) {
-            Ok(bytes) => {
-                log_line(data_dir, &format!("{tag} ok -> {name} ({bytes}B)"));
-                files.push(name);
-            }
-            Err(e) => {
-                log_line(data_dir, &format!("{tag} fail {name}: {e}"));
+    let mut files = Vec::with_capacity(jobs.len() + usize::from(wants_text));
+    if jobs.len() <= 1 {
+        for (name, url) in jobs {
+            let dest = dir.join(&name);
+            match download_stream(&url, &dest) {
+                Ok(bytes) => {
+                    log_line(data_dir, &format!("{tag} ok -> {name} ({bytes}B)"));
+                    files.push(name);
+                }
+                Err(e) => {
+                    log_line(data_dir, &format!("{tag} fail {name}: {e}"));
+                }
             }
         }
+    } else {
+        let next_idx = AtomicUsize::new(0);
+        let results: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::with_capacity(jobs.len()));
+        let workers = jobs.len().min(MAX_CONCURRENT_DOWNLOADS);
+        let jobs_ref = &jobs;
+        let dir_ref = &dir;
+        let tag_ref = &tag;
+        let next_ref = &next_idx;
+        let results_ref = &results;
+
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(move || loop {
+                    let i = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if i >= jobs_ref.len() {
+                        break;
+                    }
+                    let (ref name, ref url) = jobs_ref[i];
+                    let dest = dir_ref.join(name);
+                    match download_stream(url, &dest) {
+                        Ok(bytes) => {
+                            log_line(data_dir, &format!("{tag_ref} ok -> {name} ({bytes}B)"));
+                            results_ref
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((i, name.clone()));
+                        }
+                        Err(e) => {
+                            log_line(data_dir, &format!("{tag_ref} fail {name}: {e}"));
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut ordered = results.into_inner().unwrap_or_else(|e| e.into_inner());
+        ordered.sort_by_key(|(i, _)| *i);
+        files.extend(ordered.into_iter().map(|(_, name)| name));
     }
 
     if wants_text {
@@ -358,6 +518,10 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
         task_id,
         ok,
         files,
-        error: if ok { None } else { Some("全部文件下载失败".to_string()) },
+        error: if ok {
+            None
+        } else {
+            Some("全部文件下载失败".to_string())
+        },
     }
 }

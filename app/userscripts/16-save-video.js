@@ -1,9 +1,10 @@
-/* 保存当前作品 v3.1：内容选择面板 + 默认选项设置（齿轮）+ 六项资源 */
+/* 保存当前作品 v3.4：内容选择面板 + 默认选项设置（齿轮）+ 六项资源 + 真实下载反馈 */
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  var VERSION = '3.3';
-  var btn = null, panel = null, settings = null, snap = null;
+  var VERSION = '3.4';
+  var btn = null, panel = null, settings = null, settingsHint = null, snap = null;
+  var activeDownloads = 0, flashTimer = null;
 
   var DEFAULTS = { media: true, music: false, cover: false, music_cover: false, avatar: false, text: false };
   var KEYS = ['media', 'music', 'cover', 'music_cover', 'avatar', 'text'];
@@ -30,7 +31,7 @@
     return d ? d.textContent.trim() : '';
   }
 
-  /* ---- 作品上下文（v3.3）----
+  /* ---- 作品上下文（v3.4）----
    * 规则：
    *  1) 候选必须属于当前路由：lastClick 带 pathname，切路由即失效。
    *  2) 播放器宿主 ID 优先取 <a href="/video/…">（渲染态），其次属性（可能被 React 复用后滞留）。
@@ -100,7 +101,8 @@
   }
 
   function resolveCurrent() {
-    var out = { videos: document.querySelectorAll('video').length, candidates: [], chosen: null,
+    var allVideos = document.querySelectorAll('video');
+    var out = { videos: allVideos.length, candidates: [], chosen: null,
                 conflict: false, note: '', page: location.pathname };
 
     if (location.pathname !== lastPath) {      // SPA 切路由：旧点击上下文立即作废
@@ -119,21 +121,23 @@
     }
 
     var scope = dialogScope();
+    var scopedVideos = scope ? scope.querySelectorAll('video') : allVideos;
     var best = null, skipped = 0;
-    [].slice.call((scope || document).querySelectorAll('video')).forEach(function (v) {
-      if (!onScreen(v)) { skipped++; return; }
+    for (var i = 0; i < scopedVideos.length; i++) {
+      var v = scopedVideos[i];
+      if (!onScreen(v)) { skipped++; continue; }
       var h = hostOf(v);
-      if (!h) { skipped++; return; }
+      if (!h) { skipped++; continue; }
       var playing = !v.paused && !v.ended && v.currentTime > 0;
       /* 无 URL 标识、无浮层时：播放中的才算"当前作品"，否则视为残留播放器 */
-      if (!hasUrl && !scope && !playing) { skipped++; return; }
+      if (!hasUrl && !scope && !playing) { skipped++; continue; }
       var a = area(v);
       var score = a + (playing ? 5e5 : 0);
       if (!best || score > best.score) {
         best = { id: h.id, via: (scope ? 'dialog-video' : (h.via === 'href' ? 'video-href' : 'video-attr')),
                  score: score, el: v, playing: playing, attrDisagree: h.attrDisagree };
       }
-    });
+    }
     if (best) {
       out.candidates.push({ id: best.id, via: best.via });
       out.play = best.playing;
@@ -197,10 +201,16 @@
     document.body.appendChild(t);
     setTimeout(function () { t.remove(); }, ms || 2400);
   }
-  function flash(txt) {
+  function flash(txt, sticky) {
     if (!btn) return;
+    if (flashTimer) { clearTimeout(flashTimer); flashTimer = null; }
     btn.textContent = txt;
-    setTimeout(function () { btn.textContent = '\u2B07'; }, 1600);
+    if (!sticky) {
+      flashTimer = setTimeout(function () {
+        flashTimer = null;
+        if (btn) btn.textContent = activeDownloads > 0 ? '\u2026' : '\u2B07';
+      }, 1600);
+    }
   }
 
   var OPTS = [
@@ -211,8 +221,6 @@
     { k: 'avatar', label: '作者头像', hint: '头像图' },
     { k: 'text', label: '视频文案', hint: '.txt' }
   ];
-  var LABEL = {};
-  OPTS.forEach(function (o) { LABEL[o.k] = o.label; });
 
   function boxes(scope) {
     return scope ? [].slice.call(scope.querySelectorAll('input[type="checkbox"]')) : [];
@@ -232,7 +240,12 @@
   function selected() {
     return boxes(panel).filter(function (b) { return b.checked; }).map(function (b) { return b.getAttribute('data-k'); });
   }
-  function closeSettings() { if (settings) settings.style.display = 'none'; }
+  function resetSettingsHint() {
+    if (!settingsHint) return;
+    settingsHint.textContent = '修改后需点「保存默认选项」才会生效';
+    settingsHint.style.color = '';
+  }
+  function closeSettings() { if (settings) settings.style.display = 'none'; resetSettingsHint(); }
   function close() { closeSettings(); if (panel) panel.style.display = 'none'; snap = null; }
 
   function mkBtn(text, primary, fn, parent, flex) {
@@ -257,8 +270,14 @@
     cb.setAttribute('data-k', o.k);
     cb.style.cssText = 'accent-color:#fe2c55;width:15px;height:15px;cursor:pointer';
     var t = document.createElement('span');
-    t.innerHTML = '<span style="font-weight:500">' + o.label + '</span>' +
-      '<span style="opacity:.45;font-size:11px;margin-left:6px">' + o.hint + '</span>';
+    var lbl = document.createElement('span');
+    lbl.style.fontWeight = '500';
+    lbl.textContent = o.label;
+    var hnt = document.createElement('span');
+    hnt.style.cssText = 'opacity:.45;font-size:11px;margin-left:6px';
+    hnt.textContent = o.hint;
+    t.appendChild(lbl);
+    t.appendChild(hnt);
     r.appendChild(cb); r.appendChild(t);
     scope.appendChild(r);
     return cb;
@@ -270,6 +289,7 @@
     settings.style.cssText = 'position:fixed;right:282px;bottom:196px;width:236px;padding:12px 14px;' +
       'background:rgba(24,24,27,.96);border-radius:14px;color:#f2f2f3;font:13px/1.5 system-ui;' +
       'z-index:2147483647;box-shadow:0 10px 30px rgba(0,0,0,.55);display:none';
+    settings.addEventListener('click', function (e) { e.stopPropagation(); });
 
     var head = document.createElement('div');
     head.textContent = '默认下载选项';
@@ -278,10 +298,10 @@
 
     OPTS.forEach(function (o) { row(o, settings); });
 
-    var hint = document.createElement('div');
-    hint.style.cssText = 'font-size:11px;opacity:.45;margin-top:6px;line-height:1.4';
-    hint.textContent = '修改后需点「保存默认选项」才会生效';
-    settings.appendChild(hint);
+    settingsHint = document.createElement('div');
+    settingsHint.style.cssText = 'font-size:11px;opacity:.45;margin-top:6px;line-height:1.4';
+    resetSettingsHint();
+    settings.appendChild(settingsHint);
 
     // 保存位置
     var dirWrap = document.createElement("div");
@@ -311,15 +331,20 @@
     r1.style.cssText = 'display:flex;gap:6px;margin-top:8px';
     mkBtn('保存默认选项', true, function () {
       var next = normalize(readChecked(settings));
-      try {
-        window.__dySetPrefs(JSON.stringify(next));
+      Promise.resolve().then(function () {
+        return window.__dySetPrefs(JSON.stringify(next));
+      }).then(function (ok) {
+        if (ok === false) {
+          toast('保存失败');
+          return;
+        }
         prefs = next;
         toast('默认选项已保存');
         console.log('[DouyinSave] prefs saved ' + JSON.stringify(next));
-      } catch (e) {
-        console.log('[DouyinSave] prefs save fail ' + e.message);
+      }).catch(function (e) {
+        console.log('[DouyinSave] prefs save fail ' + (e && e.message ? e.message : String(e)));
         toast('保存失败');
-      }
+      });
       closeSettings();
     }, r1, 1.4);
     settings.appendChild(r1);
@@ -328,8 +353,8 @@
     r2.style.cssText = 'display:flex;gap:6px;margin-top:6px';
     mkBtn('恢复默认', false, function () {
       applyChecked(settings, DEFAULTS);
-      hint.textContent = '已填入默认值，点「保存默认选项」后生效';
-      hint.style.color = '#fe2c55';
+      settingsHint.textContent = '已填入默认值，点「保存默认选项」后生效';
+      settingsHint.style.color = '#fe2c55';
     }, r2);
     mkBtn('取消', false, function () { closeSettings(); }, r2);
     settings.appendChild(r2);
@@ -344,6 +369,7 @@
     panel.style.cssText = 'position:fixed;right:16px;bottom:196px;width:250px;padding:12px 14px;' +
       'background:rgba(18,18,20,.94);border-radius:14px;color:#f2f2f3;font:13px/1.5 system-ui;' +
       'z-index:2147483647;box-shadow:0 10px 30px rgba(0,0,0,.5);display:none';
+    panel.addEventListener('click', function (e) { e.stopPropagation(); });
 
     var head = document.createElement('div');
     head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-bottom:6px';
@@ -359,7 +385,8 @@
     gear.addEventListener('click', function (e) {
       e.preventDefault(); e.stopPropagation();
       var s = buildSettings();
-      if (s.style.display === 'block') { s.style.display = 'none'; return; }
+      if (s.style.display === 'block') { closeSettings(); return; }
+      resetSettingsHint();
       applyChecked(s, prefs);
       s.style.display = 'block';
     });
@@ -391,8 +418,27 @@
         selected: sel
       });
       console.log('[DouyinSave] submit task=' + snap.task_id + ' id=' + snap.aweme_id + ' selected=' + sel.join(','));
-      try { window.__dySave(payload); flash('\u2026'); } catch (e) { console.log('[DouyinSave] binding fail ' + e.message); }
       close();
+      activeDownloads++;
+      flash('\u2026', true);
+      Promise.resolve().then(function () {
+        return window.__dySave(payload);
+      }).then(function (res) {
+        activeDownloads = Math.max(0, activeDownloads - 1);
+        var count = (res && Array.isArray(res.files)) ? res.files.length : 0;
+        if (res && res.ok) {
+          flash('\u2713');
+          toast('已保存 ' + count + ' 个文件');
+        } else {
+          flash('\u2715');
+          toast('下载失败：' + ((res && res.error) || '未知错误'), 3200);
+        }
+      }).catch(function (e) {
+        activeDownloads = Math.max(0, activeDownloads - 1);
+        console.log('[DouyinSave] binding fail ' + (e && e.message ? e.message : String(e)));
+        flash('\u2715');
+        toast('下载失败：' + ((e && e.message) || '未知错误'), 3200);
+      });
     }, r2);
     panel.appendChild(r2);
 
@@ -448,6 +494,14 @@
       openPanel();
     });
     document.body.appendChild(btn);
+
+    document.addEventListener('click', function () {
+      if (panel && panel.style.display === 'block') close();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && panel && panel.style.display === 'block') close();
+    });
+
     console.log('[DouyinSave] v' + VERSION + ' button mounted prefs=' + JSON.stringify(prefs));
   }
 
