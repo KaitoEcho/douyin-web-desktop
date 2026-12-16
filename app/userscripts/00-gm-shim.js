@@ -90,6 +90,15 @@
     { f: '18-hide-assistant.js', label: '隐藏智能助手' },
     { f: '21-emoji-manager.js', label: '表情包管理' }
   ];
+  var ENH_ROWS = [
+    { k: 'skipLive', label: '跳直播' },
+    { k: 'skipAd', label: '跳广告' },
+    { k: 'blockKeywords', label: '内容屏蔽', dialog: 'blockKeywords', dialogLabel: '关键词…' },
+    { k: 'autoHighRes', label: '最高清' },
+    { k: 'onlyResolution', label: '分辨率筛选', dialog: 'onlyResolution', dialogLabel: '目标…' },
+    { k: 'aiPreference', label: 'AI 喜好', dialog: 'aiPreference', dialogLabel: '配置…' },
+    { k: 'speedMode', label: '定时切换', dialog: 'speedMode', dialogLabel: '时长…' }
+  ];
 
   // 右下角齿轮（位于下载按钮正下方）：鼠标靠近右下角时才淡入，平时完全隐藏。
   var ZONE_R = 110, ZONE_B = 200;
@@ -121,7 +130,7 @@
   function renderPanel() {
     if (!panel) {
       panel = document.createElement('div');
-      panel.style.cssText = 'position:fixed;right:56px;bottom:102px;width:196px;padding:10px 12px;' +
+      panel.style.cssText = 'position:fixed;right:56px;bottom:102px;width:232px;max-height:74vh;overflow-y:auto;padding:10px 12px;' +
         'background:rgba(20,20,22,.95);color:#f2f2f3;border-radius:12px;font:12px/1.55 system-ui,sans-serif;' +
         'z-index:2147483647;box-shadow:0 6px 20px rgba(0,0,0,.5);display:none';
       panel.addEventListener('click', function (ev) { ev.stopPropagation(); });
@@ -185,6 +194,77 @@
       });
     });
     panel.appendChild(save);
+
+    var divider = document.createElement('div');
+    divider.style.cssText = 'height:1px;background:rgba(255,255,255,.12);margin:10px 0 8px';
+    panel.appendChild(divider);
+    var enhHead = document.createElement('div');
+    enhHead.textContent = '网页体验增强（立即生效）';
+    enhHead.style.cssText = 'font-size:12px;font-weight:600;margin-bottom:4px;opacity:.92';
+    panel.appendChild(enhHead);
+    var enhNote = document.createElement('div');
+    enhNote.style.cssText = 'font-size:10px;opacity:.55;line-height:1.4;margin-bottom:4px';
+    panel.appendChild(enhNote);
+    var enh = window.__DY_ENHANCER__;
+    var enhState = (enh && typeof enh.available === 'function' && enh.available() && typeof enh.getState === 'function')
+      ? enh.getState() : null;
+    if (!enhState) {
+      enhNote.textContent = '当前页面未加载增强脚本（脚本未开启、未重启或本页不适用）。';
+    } else {
+      enhNote.textContent = '以下开关点击即生效，并保存为默认值。';
+      function addEnhRow(key, label, dialog, dialogLabel) {
+        var r = document.createElement('div');
+        r.style.cssText = 'display:flex;align-items:center;gap:6px;padding:3px 2px';
+        var lr = document.createElement('label');
+        lr.style.cssText = 'display:flex;align-items:center;gap:7px;flex:1;cursor:pointer';
+        var cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.setAttribute('data-enh', key);
+        cb.checked = !!enhState[key];
+        cb.style.cssText = 'accent-color:#fe2c55;width:14px;height:14px;cursor:pointer;margin:0';
+        cb.addEventListener('change', function () {
+          var ok = key === 'autoCleanScreen' ? enh.setAutoClean(cb.checked) : enh.setToggle(key, cb.checked);
+          if (!ok) {
+            cb.checked = !cb.checked;
+            enhNote.textContent = '应用失败';
+            enhNote.style.color = '#fe2c55';
+          }
+        });
+        var tx = document.createElement('span');
+        tx.textContent = label;
+        lr.appendChild(cb);
+        lr.appendChild(tx);
+        r.appendChild(lr);
+        if (dialog) {
+          var db = document.createElement('button');
+          db.textContent = dialogLabel || '设置…';
+          db.style.cssText = 'border:none;background:rgba(255,255,255,.1);color:#ddd;border-radius:5px;font:10px system-ui;padding:2px 6px;cursor:pointer';
+          db.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            enh.openDialog(dialog);
+          });
+          r.appendChild(db);
+        }
+        panel.appendChild(r);
+        return cb;
+      }
+      ENH_ROWS.forEach(function (o) { addEnhRow(o.k, o.label, o.dialog, o.dialogLabel); });
+      addEnhRow('autoCleanScreen', '自动清屏（等同按 J）', null, null);
+      var tools = document.createElement('div');
+      tools.style.cssText = 'display:flex;gap:6px;margin-top:6px';
+      var b1 = document.createElement('button');
+      b1.textContent = '按钮设置 / 目录…';
+      b1.style.cssText = 'flex:1;border:none;background:rgba(255,255,255,.1);color:#ddd;border-radius:6px;font:10px system-ui;padding:4px 0;cursor:pointer';
+      b1.addEventListener('click', function (ev) { ev.preventDefault(); ev.stopPropagation(); enh.openDialog('default'); });
+      var b2 = document.createElement('button');
+      b2.textContent = '统计';
+      b2.style.cssText = 'border:none;background:rgba(255,255,255,.1);color:#ddd;border-radius:6px;font:10px system-ui;padding:4px 10px;cursor:pointer';
+      b2.addEventListener('click', function (ev) { ev.preventDefault(); ev.stopPropagation(); enh.openDialog('stats'); });
+      tools.appendChild(b1);
+      tools.appendChild(b2);
+      panel.appendChild(tools);
+    }
   }
 
   function ensureButton() {

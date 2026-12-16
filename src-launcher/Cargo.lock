@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "douyin-launch"
-version = "2.2.4"
+version = "2.2.5"
 dependencies = [
  "base64",
  "serde",

@@ -17,6 +17,7 @@ Copyright (c) 2026 YG。以上自有代码按根目录 `LICENSE`（MIT License�
 ## GPL-3.0 合规说明
 
 - `app/userscripts/10-frequenk-enhancer.user.js` 与 `app/userscripts/11-akface-fullscreen.user.js` 按 **GPL-3.0** 分发；GPL-3.0 完整文本见 [`licenses/GPL-3.0.txt`](licenses/GPL-3.0.txt)。
+- 本项目分发的 `10-frequenk-enhancer.user.js` 是修改版：2026-12-16 在桌面端隐藏其内置工具栏，并增加 `window.__DY_ENHANCER__` 接口供齿轮面板读取/应用开关（文件头已标注修改说明），仍按 GPL-3.0 授权，修改后的源码即本仓库该文件；上游原版见 greasyfork.org/scripts/539942。
 - 本项目分发的 `11-akface-fullscreen.user.js` 是修改版：2026-12-16 移除了原「问题反馈」菜单命令（文件头已标注修改说明），仍按 GPL-3.0 授权，修改后的源码即本仓库该文件；上游原版见 github.com/akFace/userScript。
 - v2.2.4 起不再随包分发 `15-akface-download.user.js`（Universal Video Sniffer，MIT），相关视频嗅探与并发下载数功能已删除。
 - 这两个脚本的版权归原作者所有，其许可证独立于本项目自有代码的 MIT 许可，不能由本项目单方面改为 MIT 或附加额外限制。

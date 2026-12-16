@@ -7,7 +7,7 @@
 |---|---|---|
 | 05-background-manager.js | 最小化/隐藏时暂停正在播放的视频；恢复后等待用户手动继续 | 自有 |
 | 00-gm-shim.js | GM_* 兼容层 + 右下角齿轮「功能开关」面板 | 自有 |
-| 10-frequenk-enhancer.user.js | 网页抖音体验增强 6.1 | GPL-3.0 |
+| 10-frequenk-enhancer.user.js | 网页抖音体验增强 6.1（修改版：桌面端隐藏工具栏，暴露齿轮面板控制接口） | GPL-3.0 |
 | 11-akface-fullscreen.user.js | 全屏优化 1.2.10（修改版：移除问题反馈菜单） | GPL-3.0 |
 | 16-save-video.js | 下载按钮与面板 | 自有 |
 | 17-glass-nav.js | 左侧导航隐藏 4 项 | 自有 |

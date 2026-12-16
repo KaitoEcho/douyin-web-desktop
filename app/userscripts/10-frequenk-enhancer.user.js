@@ -15,6 +15,8 @@
 // @downloadURL https://update.greasyfork.org/scripts/539942/%E7%BD%91%E9%A1%B5%E6%8A%96%E9%9F%B3%E4%BD%93%E9%AA%8C%E5%A2%9E%E5%BC%BA.user.js
 // @updateURL https://update.greasyfork.org/scripts/539942/%E7%BD%91%E9%A1%B5%E6%8A%96%E9%9F%B3%E4%BD%93%E9%AA%8C%E5%A2%9E%E5%BC%BA.meta.js
 // ==/UserScript==
+// Modified by Douyin Web Desktop project on 2026-12-16: hide the built-in toolbar in the desktop host and expose
+// window.__DY_ENHANCER__ so the unified gear panel can read/apply the same switches. Licensed under GPL-3.0.
 
 (() => {
   if (window.top !== window.self) return;
@@ -1913,6 +1915,7 @@
       ];
     }
     insertButtons() {
+      if (typeof window.__dySetPrefs === "function") return;
       const parentEntries = Array.from(
         document.querySelectorAll(SELECTORS.settingsPanel)
       ).reduce((entries, panel) => {
@@ -4767,6 +4770,59 @@
   var douyinEnhancer = null;
   var liveEnhancer = null;
   var lastRouteKey = "";
+  var GEAR_TOGGLE_KEYS = ["skipLive", "skipAd", "blockKeywords", "autoHighRes", "onlyResolution", "aiPreference", "speedMode"];
+  function getGearEnhancer() {
+    return douyinEnhancer && douyinEnhancer.config ? douyinEnhancer : null;
+  }
+  window.__DY_ENHANCER__ = {
+    version: 1,
+    available() {
+      return !!getGearEnhancer();
+    },
+    getState() {
+      const enhancer = getGearEnhancer();
+      if (!enhancer) return null;
+      const state = { autoCleanScreen: enhancer.config.isEnabled("autoCleanScreen") };
+      GEAR_TOGGLE_KEYS.forEach((key) => {
+        state[key] = enhancer.config.isEnabled(key);
+      });
+      return state;
+    },
+    setToggle(key, enabled) {
+      const enhancer = getGearEnhancer();
+      if (!enhancer || GEAR_TOGGLE_KEYS.indexOf(key) < 0) return false;
+      const state = enabled ? "enabled" : "disabled";
+      const patch = {};
+      patch[key] = state;
+      enhancer.config.saveDefaultEnabledState(key, !!enabled);
+      enhancer.config.applyButtonStatesToCurrentSession(patch);
+      if (key === "speedMode") {
+        document.dispatchEvent(new CustomEvent("douyin-speed-mode-updated"));
+      }
+      return true;
+    },
+    setAutoClean(enabled) {
+      const enhancer = getGearEnhancer();
+      if (!enhancer) return false;
+      enhancer.config.saveAutoCleanScreenSetting(!!enabled);
+      return true;
+    },
+    openDialog(name) {
+      const enhancer = getGearEnhancer();
+      if (!enhancer) return false;
+      const method = {
+        "default": "showDefaultStatesDialog",
+        stats: "showStatsDialog",
+        blockKeywords: "showKeywordDialog",
+        onlyResolution: "showResolutionDialog",
+        aiPreference: "showAiPreferenceDialog",
+        speedMode: "showSpeedDialog"
+      }[name];
+      if (!method || typeof enhancer.uiManager[method] !== "function") return false;
+      enhancer.uiManager[method]();
+      return true;
+    }
+  };
   function isDouyinLivePage(location) {
     return location.hostname === "live.douyin.com" || location.hostname === "www.douyin.com" && (location.pathname.startsWith("/root/live/") || location.pathname.startsWith("/follow/live"));
   }
