@@ -1,4 +1,6 @@
-use crate::prefs::{log_line, resolve_save_dir, Prefs};
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 YG
+use crate::prefs::{log_line, resolve_parse_api, resolve_save_dir, Prefs};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -9,7 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const PARSE_API: &str = "https://parse.rcuts.com:8443/v1/parse";
 const UA_IOS: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 13_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 aweme_8.3.1 JsSdk/2.0 NetType/WIFI Channel/App Store ByteLocale/zh Region/CN";
 const UA_PC: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const MAX_CONCURRENT_DOWNLOADS: usize = 4;
@@ -132,7 +133,7 @@ fn format_stamp() -> String {
     format!("{secs}")
 }
 
-fn parse_once(aweme_id: &str, quality: &str) -> Result<Value, String> {
+fn parse_once(aweme_id: &str, quality: &str, parse_api: &str) -> Result<Value, String> {
     let body = serde_json::json!({
         "url": format!("https://www.douyin.com/video/{aweme_id}"),
         "sv": "1",
@@ -145,7 +146,7 @@ fn parse_once(aweme_id: &str, quality: &str) -> Result<Value, String> {
             std::thread::sleep(Duration::from_millis(400));
         }
         let resp = match http_agent()
-            .post(PARSE_API)
+            .post(parse_api)
             .timeout(Duration::from_secs(25))
             .set("Content-Type", "application/json")
             .set("User-Agent", UA_IOS)
@@ -243,7 +244,8 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
         ),
     );
 
-    let mut d = match parse_once(&id, "all") {
+    let parse_api = resolve_parse_api(prefs);
+    let mut d = match parse_once(&id, "all", &parse_api) {
         Ok(v) => v,
         Err(e) => {
             log_line(data_dir, &format!("{tag} parse failed: {e}"));
@@ -278,7 +280,7 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
     let cur_q = d.get("quality").and_then(|v| v.as_str()).unwrap_or("");
     let top = top_quality(ql);
     if !top.is_empty() && cur_q != top {
-        if let Ok(d2) = parse_once(&id, &top) {
+        if let Ok(d2) = parse_once(&id, &top, &parse_api) {
             let id2 = d2
                 .get("id")
                 .and_then(|v| {

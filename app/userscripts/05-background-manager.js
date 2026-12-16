@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT - Copyright (c) 2026 YG */
 (function () {
   'use strict';
   if (window.top !== window.self || window.__DY_BACKGROUND_MANAGER__) return;

@@ -2,16 +2,25 @@
 
 ## 本项目自有代码
 
-`src-launcher/`（Rust 启动器）、`app/userscripts/00-gm-shim.js`、`app/userscripts/05-background-manager.js`、`app/userscripts/16-save-video.js`、`app/userscripts/17-glass-nav.js`、`app/userscripts/18-hide-assistant.js`、`app/userscripts/20-layout-lab.js`、`app/userscripts/21-emoji-manager.js`、`scripts/build-portable.ps1`：作者自用项目，未对外声明开源许可证。交付给第三方时按"可本地使用、不可再分发为商业产品"理解，具体条款由作者另行决定。
+`src-launcher/`（Rust 启动器）、`app/userscripts/00-gm-shim.js`、`app/userscripts/05-background-manager.js`、`app/userscripts/16-save-video.js`、`app/userscripts/17-glass-nav.js`、`app/userscripts/18-hide-assistant.js`、`app/userscripts/20-layout-lab.js`、`app/userscripts/21-emoji-manager.js`、`scripts/build-portable.ps1`、`DISCLAIMER.md`、文档与构建脚本。
+
+Copyright (c) 2026 YG。以上自有代码按根目录 `LICENSE`（MIT License）授权，各源文件头部带 `SPDX-License-Identifier: MIT` 标记。MIT 许可仅覆盖上述自有代码，不覆盖下列第三方组件。
 
 ## 内置第三方代码
 
 | 名称 | 版本 | 作者 | 许可证 | 来源 | 再分发 |
 |---|---|---|---|---|---|
-| 网页抖音体验增强 (10-frequenk) | 6.1 | Frequenk | **GPL-3.0** | greasyfork.org/scripts/539942 | 允许，须保留声明与源码可得 |
-| 抖音全屏优化 (11-akface) | 1.2.10 | akace | **GPL-3.0** | github.com/akFace/userScript | 允许，须保留声明与源码可得 |
-| Universal Video Sniffer (15) | 22.3 | jw23 | **MIT** | tampermonkey 社区 | 允许，保留版权头 |
-| gifenc | 1.0.3 | Matt DesLauriers | **MIT** | github.com/mattdesl/gifenc | 允许，保留版权头与许可声明（内嵌于 21-emoji-manager.js） |
+| 网页抖音体验增强 (10-frequenk) | 6.1 | Frequenk | **GPL-3.0** | greasyfork.org/scripts/539942 | 保留完整许可证文本、版权声明与对应源码 |
+| 抖音全屏优化 (11-akface) | 1.2.10 | akace | **GPL-3.0** | github.com/akFace/userScript | 保留完整许可证文本、版权声明与对应源码 |
+| Universal Video Sniffer (15) | 22.3 | jw23 | **MIT** | tampermonkey 社区 | 保留版权头与许可声明 |
+| gifenc | 1.0.3 | Matt DesLauriers | **MIT** | github.com/mattdesl/gifenc | 保留版权头与许可声明（内嵌于 21-emoji-manager.js） |
+
+## GPL-3.0 合规说明
+
+- `app/userscripts/10-frequenk-enhancer.user.js` 与 `app/userscripts/11-akface-fullscreen.user.js` 按 **GPL-3.0** 分发；GPL-3.0 完整文本见 [`licenses/GPL-3.0.txt`](licenses/GPL-3.0.txt)。
+- 这两个脚本的版权归原作者所有，其许可证独立于本项目自有代码的 MIT 许可，不能由本项目单方面改为 MIT 或附加额外限制。
+- 对应源码可直接从本仓库 `app/userscripts/` 获取，上游来源见上表；`scripts/build-portable.ps1` 打包时会自动把 `licenses/GPL-3.0.txt`、`LICENSES.md` 与 `DISCLAIMER.md` 复制进便携包，便携包不单独删改第三方许可证文本与版权信息。
+- 如适用法律认定 GPL-3.0 脚本与本项目自有代码构成结合作品，则包含它们的整体分发包按 GPL-3.0 兼容方式提供；项目自有代码的 MIT 许可与 GPL-3.0 兼容。
 
 ## 未打包的第三方脚本（许可证状态不明）
 

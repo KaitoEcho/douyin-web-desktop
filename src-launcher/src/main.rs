@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 YG
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod downloader;
@@ -32,7 +34,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const WINDOW_CLASS: PCWSTR = w!("DouyinWebDesktopWindow");
-const WINDOW_TITLE: PCWSTR = w!("抖音");
+const WINDOW_TITLE: PCWSTR = w!("抖音（非官方）");
 const TARGET_URL: &str = "https://www.douyin.com/?recommend=1";
 const WM_APP_POST_JSON: u32 = WM_APP + 1;
 static TRACE_T0: OnceLock<Instant> = OnceLock::new();
@@ -308,6 +310,10 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
             .and_then(|s| s.to_str())
             .unwrap_or("unknown.js")
             .to_string();
+        if prefs.disabled_scripts.iter().any(|d| d == &name) {
+            prefs::log_line(data_dir, &format!("init: skip {name} (disabled in prefs)"));
+            continue;
+        }
         let Ok(code) = fs::read_to_string(&p) else {
             continue;
         };
@@ -869,7 +875,7 @@ fn main() {
     let data_dir = prefs::resolve_data_dir();
     let profile_dir = prefs::resolve_profile_dir(&data_dir);
     let initial_prefs = prefs::read_prefs(&data_dir);
-    prefs::log_line(&data_dir, "boot v2.2.2 (WebView2 + verbatim userscripts)");
+    prefs::log_line(&data_dir, "boot v2.2.3 (WebView2 + verbatim userscripts)");
     trace(&data_dir, "main start: dirs+prefs ready");
 
     // Build the document-start bundle off the UI thread while WebView2 boots.

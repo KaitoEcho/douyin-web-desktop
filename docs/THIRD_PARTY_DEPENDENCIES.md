@@ -27,11 +27,13 @@
 
 ## 包内用户脚本（第三方）
 
-| 文件 | 版本 | 作者 | 许可 |
-|---|---|---|---|
-| `10-frequenk-enhancer.user.js` | 6.1 | Frequenk | GPL-3.0 |
-| `11-akface-fullscreen.user.js` | 1.2.10 | akace | GPL-3.0 |
-| `15-akface-download.user.js` | 22.3 | jw23 | MIT |
+| 文件 | 版本 | 作者 | 许可 | 说明 |
+|---|---|---|---|---|
+| `10-frequenk-enhancer.user.js` | 6.1 | Frequenk | GPL-3.0 | 完整 GPL-3.0 文本见 `licenses/GPL-3.0.txt`；源码即本仓库该文件及上游 greasyfork.org/scripts/539942 |
+| `11-akface-fullscreen.user.js` | 1.2.10 | akace | GPL-3.0 | 完整 GPL-3.0 文本见 `licenses/GPL-3.0.txt`；源码即本仓库该文件及上游 github.com/akFace/userScript |
+| `15-akface-download.user.js` | 22.3 | jw23 | MIT | 保留文件头许可声明 |
+
+> 自带许可证的第三方脚本不随项目自有代码的 MIT 许可变更；详见 `LICENSES.md` 的 GPL-3.0 合规说明。
 
 ## 未打包（许可不明）
 
@@ -42,4 +44,6 @@
 
 ## 外部服务
 
-- 下载解析接口 `https://parse.rcuts.com:8443/v1/parse`：第三方服务，非本项目维护，随时可能失效。**这是下载功能的外部依赖，交付包不包含其代码。**
+- 下载解析接口默认 `https://parse.rcuts.com:8443/v1/parse`：第三方服务，非本项目维护，随时可能失效。**这是下载功能的外部依赖，交付包不包含其代码。**
+- 使用下载功能时，作品链接（形如 `https://www.douyin.com/video/<id>`）以及质量参数会发送给该接口；响应中的文件地址随后由本机下载。该服务的可用性、隐私处理与内容合法性由第三方运营者负责。
+- 用户可在右下角 ⬇ → 齿轮设置 →「下载解析接口」填写自备的 http(s) 地址，留空则使用默认值；启动器只接受 http:// 或 https:// 开头的地址，其他值自动回退默认接口。

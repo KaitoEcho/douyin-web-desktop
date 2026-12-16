@@ -1,14 +1,14 @@
 # Douyin Web Desktop
 
-把抖音网页版（www.douyin.com）封装成 Windows 桌面窗口：**Rust + WebView2，约 2 MB 单文件 exe，解压双击即用**。当前正式版 **v2.2.2**，正式内置表情包管理 v2.2。
+把抖音网页版（www.douyin.com）封装成 Windows 桌面窗口：**Rust + WebView2，约 2 MB 单文件 exe，解压双击即用**。当前正式版 **v2.2.3**，正式内置表情包管理 v2.2。
 
-不是抖音官方客户端，不修改抖音服务端，仅做本机浏览器外壳与用户脚本增强。
+**本程序是非官方第三方工具**，与抖音、北京抖音信息服务有限公司、字节跳动有限公司及其关联公司没有任何关联，未获其授权、认可或背书；不修改抖音服务端，仅做本机浏览器外壳与用户脚本增强。仅供个人学习、研究与技术交流，请勿商业化或规模化使用。完整非官方声明、使用限制与责任条款见 [DISCLAIMER.md](DISCLAIMER.md)。
 
 ---
 
 ## 下载
 
-**[⬇ Douyin-Web-Desktop-Portable.zip](https://github.com/yloong0116-png/douyin-web-desktop/releases/latest)**（约 1.2 MB，最新正式版 v2.2.2）
+**[⬇ Douyin-Web-Desktop-Portable.zip](https://github.com/yloong0116-png/douyin-web-desktop/releases/latest)**（约 1.2 MB，最新正式版 v2.2.3）
 
 解压 → 双击 `DouyinLaunch.exe` → 扫码登录。
 
@@ -19,9 +19,10 @@
 ## 功能
 
 - **下载面板**：六类资源（视频/图文、原声、封面、音乐封面、头像、文案），跨页面锁定当前作品——详情页、主页浮层、搜索页、关注页、朋友页都能认；认不出来就明确拒绝，不会下成别的作品
-- **播放增强**：跳过直播、去广告、自动最高画质、倍速与画质解锁、播放统计
-- **导航精简**：只留 精选 / 推荐 / 关注 / 朋友 / 我的 / 直播，隐藏 AI抖音 / 放映厅 / 短剧 / 小游戏
-- **表情包管理 v2.2（正式内置）**：
+- **功能开关（v2.2.3 起）**：增强类脚本默认关闭，可在右下角 ⬇ → 齿轮设置 →「增强脚本」中自行勾选（重启程序后生效）；开启即表示你自行遵守平台协议与适用法律，并自行承担相关风险。默认关闭项：`10-frequenk-enhancer.user.js`、`17-glass-nav.js`、`18-hide-assistant.js`、`21-emoji-manager.js`
+- **播放增强（对应 10 脚本，默认关闭后可开启）**：跳过直播、去广告、自动最高画质、倍速与画质解锁、播放统计
+- **导航精简（对应 17 脚本，默认关闭后可开启）**：只留 精选 / 推荐 / 关注 / 朋友 / 我的 / 直播，隐藏 AI抖音 / 放映厅 / 短剧 / 小游戏
+- **表情包管理 v2.2（对应 21 脚本，默认关闭后可开启）**：
   - 顶部搜索框左侧「表情管理」按钮，可按住拖动并记住位置，不遮挡抖音原生按钮
   - 虚拟网格流畅滚动，近 600 张收藏表情只挂载约 100 个卡片节点；右上角圆圈勾选、左键拖选、拖到边缘自动滚动选中、全选 / 反选 / 搜索 / 指定序号与 ID 选中
   - 批量删除：逐张请求并显示进度，可停止；删除后重新分页拉取服务端列表逐张核对，不轻信接口回执
@@ -52,6 +53,14 @@ v2.2.1 针对「双击到首个视频播放」做了实测拆解与优化（WebV
 - **文件与网络加固**：文件名过滤所有控制字符、Windows 保留名与结尾点 / 空格；图文按实际 URL 扩展名保存；复用 HTTP Agent，连接超时 15s，每次请求单独设置超时；站内跳转改为 `douyin.com` / `iesdouyin.com` 严格域名白名单，外链只把 http(s) 交给系统浏览器。
 - **脚本与宿主开销**：左侧导航隐藏的 MutationObserver 收缩到导航容器本身；悬浮菜单鼠标移动事件 50ms 节流并支持点击空白 / Esc 关闭面板；布局实验默认关闭时不再全屏自动采样；宿主 `console.log` 先判断前缀再拼接；偏好文件改为临时文件 + 改名原子写，日志写入串行化，退出时显式关闭 WebView2 controller。
 
+## 合规与透明度（v2.2.3）
+
+- **许可证口径统一**：自有代码按根目录 `LICENSE`（MIT）授权，源码头部带 SPDX 标识；`10-frequenk-enhancer.user.js` 与 `11-akface-fullscreen.user.js` 保持 GPL-3.0，完整文本见 [`licenses/GPL-3.0.txt`](licenses/GPL-3.0.txt)，对应源码即本仓库 `app/userscripts/`。便携包自动附带 `LICENSE`、`LICENSES.md`、`DISCLAIMER.md` 与该 GPL 文本；第三方声明汇总在 [`LICENSES.md`](LICENSES.md) 与 [`docs/THIRD_PARTY_DEPENDENCIES.md`](docs/THIRD_PARTY_DEPENDENCIES.md)。
+- **非官方标识**：窗口标题改为「抖音（非官方）」，README 首屏与便携包 `使用说明.txt` 均声明非官方第三方工具；程序图标暂沿用现有图标，待有自制替代图标后更换。
+- **增强功能默认关闭**：网页体验增强、隐藏左侧入口、隐藏智能助手、表情包管理四项脚本默认不注入，用户可在齿轮设置中自行开启，重启程序后生效，风险自负。
+- **解析接口可配置**：右下角 ⬇ → 齿轮设置 →「下载解析接口」可填写自备 http(s) 地址，留空使用默认第三方接口 `https://parse.rcuts.com:8443/v1/parse`；使用下载功能会把作品链接与该接口需要的参数发送给它。
+- **发布检查清单**：见 [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md)。
+
 ## 设计理念
 
 - **轻量便携**：单文件 exe，解压即用，不依赖 Node、Playwright 或额外浏览器；登录态/配置/日志默认放本机 `%LOCALAPPDATA%`，升级不丢；在 exe 同级建空 `data` 文件夹即可整套数据随包携带。
@@ -78,6 +87,7 @@ v2.2.1 针对「双击到首个视频播放」做了实测拆解与优化（WebV
 | 内容 | 位置 |
 |---|---|
 | 登录态 / 配置 / 日志 | `%LOCALAPPDATA%\DouyinWebDesktop` |
+| 下载偏好 / 脚本开关 / 解析接口 | `%LOCALAPPDATA%\DouyinWebDesktop\download-preferences.json`（由设置面板写入） |
 | 视频 / 图片 / 音频 | 默认 `D:\Media\Douyin`（存在 D 盘时）；否则 `%USERPROFILE%\Downloads\Douyin`；下载面板里可改 |
 
 想让数据跟着程序走：在 `DouyinLaunch.exe` 同级新建一个空的 `data` 文件夹即可。
@@ -104,7 +114,7 @@ v2.2.1 针对「双击到首个视频播放」做了实测拆解与优化（WebV
 
 ### 切换「精选 / 直播」时隐藏入口会短暂闪现
 
-点击「精选」「直播」时，抖音会重新渲染左侧导航，被隐藏的四个入口（AI抖音 / 放映厅 / 短剧 / 小游戏）可能先露出 1 帧左右再消失。隐藏逻辑本身仍然生效，这是导航脚本在节点重渲染后才匹配隐藏的固有延迟，不影响其他路由。
+开启「隐藏左侧入口」脚本后，点击「精选」「直播」时抖音会重新渲染左侧导航，被隐藏的四个入口（AI抖音 / 放映厅 / 短剧 / 小游戏）可能先露出 1 帧左右再消失。隐藏逻辑本身仍然生效，这是导航脚本在节点重渲染后才匹配隐藏的固有延迟，不影响其他路由。（该脚本自 v2.2.3 起默认关闭。）
 
 ### 表情包管理与格式转换
 
@@ -115,6 +125,7 @@ v2.2.1 针对「双击到首个视频播放」做了实测拆解与优化（WebV
 
 ## 更新记录与版本演进
 
+- **v2.2.3（2026-12-16，正式版）**：许可证口径统一（自有代码 MIT + SPDX；第三方 GPL-3.0 文本完整附带并声明分发义务）；新增 `DISCLAIMER.md` 并在窗口标题、README、使用说明中标注非官方；增强类脚本默认关闭，改为齿轮设置中自行开启（重启生效）；下载解析接口可自定义；修复 `LICENSES.md` 与根 `LICENSE` 的条款冲突；新增发布检查清单。
 - **v2.2.2（2026-12-16，正式版）**：下载按钮真实反馈与默认选项保存结果提示；图文多文件最多 4 线程并发下载、`.part` 原子落盘、解析与下载各重试一次；文件名 Windows 保留名 / 控制字符过滤；站内跳转严格域名白名单；左侧导航观察器收缩、悬浮菜单事件节流与面板关闭、布局实验默认不采样、宿主日志转发与偏好 / 日志写入加固。
 - **v2.2.1（2026-12-16，正式版）**：启动优化。后台预读并构建用户脚本 bundle（Navigate 提前约 100ms）；移除未使用的 Vue 2.7.16 运行时（注入体积 -18.6%，早批执行 8.6ms → 2.8ms）；窗口 `WS_CLIPCHILDREN` + 深色默认背景消除白闪；wry 同款浏览器启动参数并关闭 SmartScreen 信誉检查；新增 `DY_STARTUP_TRACE` 启动打点与 `docs/STARTUP_OPTIMIZATION.md`。
 - **v2.2.0（2026-12-16，正式版）**：表情包管理 v2.2 转正并正式内置进便携包（虚拟网格、批量删除核对、下载自动转 PNG/GIF、长按拖出）；脚本菜单移到右下角下载按钮下方；移除左上角返回箭头与 `nav.js`；清理 1.x 遗留文档、报告、备份与旧 Node 启动文件；README 补充设计理念与路线图。
@@ -131,7 +142,10 @@ v2.2.1 针对「双击到首个视频播放」做了实测拆解与优化（WebV
 | `docs/STARTUP_OPTIMIZATION.md` | v2.2.1 启动慢实测拆解、GitHub 调研结论与优化记录 |
 | `scripts/build-portable.ps1` | 一键编译 + 打包便携目录 + 生成 SHA256 清单 |
 | `releases/PACKAGE_SHA256.txt` | 当前发布包校验清单 |
-| `docs/THIRD_PARTY_DEPENDENCIES.md`、`LICENSES.md` | 第三方依赖与许可说明 |
+| `docs/THIRD_PARTY_DEPENDENCIES.md`、`LICENSES.md` | 第三方依赖与许可说明（含 GPL-3.0 合规说明） |
+| `licenses/GPL-3.0.txt` | GPL-3.0 完整许可证文本 |
+| `DISCLAIMER.md` | 非官方声明、使用限制与责任条款 |
+| `docs/RELEASE_CHECKLIST.md` | 每次发布的合规与打包检查清单 |
 
 ```powershell
 cargo build --release --manifest-path src-launcher\Cargo.toml
@@ -142,5 +156,5 @@ powershell -File scripts\build-portable.ps1
 
 ## 许可与第三方
 
-- 仓库根目录 `LICENSE` 为 MIT 文本；内置第三方用户脚本（frequenk、akface、Universal Video Sniffer）、gifenc 与 Rust 依赖的清单见 `LICENSES.md` 与 `docs/THIRD_PARTY_DEPENDENCIES.md`。
-- 内置第三方用户脚本各自保留原许可证与作者信息；表情包管理脚本内嵌的 gifenc 1.0.3（MIT）声明见 `docs/emoji-manager/THIRD_PARTY_NOTICES.md`。
+- 仓库根目录 `LICENSE` 为 MIT 文本，覆盖本项目自有代码；`10-frequenk-enhancer.user.js` 与 `11-akface-fullscreen.user.js` 以 GPL-3.0 分发，完整文本见 `licenses/GPL-3.0.txt`，源码即本仓库 `app/userscripts/`。内置第三方用户脚本、gifenc 与 Rust 依赖的清单见 `LICENSES.md` 与 `docs/THIRD_PARTY_DEPENDENCIES.md`。
+- 内置第三方用户脚本各自保留原许可证与作者信息；表情包管理脚本内嵌的 gifenc 1.0.3（MIT）声明见 `docs/emoji-manager/THIRD_PARTY_NOTICES.md`。若适用法律认定 GPL 脚本与自有代码构成结合作品，则整体分发包按 GPL-3.0 兼容方式提供。

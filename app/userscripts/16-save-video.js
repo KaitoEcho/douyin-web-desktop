@@ -1,19 +1,31 @@
-/* 保存当前作品 v3.4：内容选择面板 + 默认选项设置（齿轮）+ 六项资源 + 真实下载反馈 */
+/* SPDX-License-Identifier: MIT - Copyright (c) 2026 YG */
+/* 保存当前作品 v3.5：内容选择面板 + 默认选项设置（齿轮）+ 六项资源 + 真实下载反馈 + 功能开关/解析接口 */
 (function () {
   'use strict';
   if (window.top !== window.self) return;
-  var VERSION = '3.4';
+  var VERSION = '3.5';
   var btn = null, panel = null, settings = null, settingsHint = null, snap = null;
   var activeDownloads = 0, flashTimer = null;
 
   var DEFAULTS = { media: true, music: false, cover: false, music_cover: false, avatar: false, text: false };
   var KEYS = ['media', 'music', 'cover', 'music_cover', 'avatar', 'text'];
+  var DEFAULT_PARSE_API = 'https://parse.rcuts.com:8443/v1/parse';
+  var SCRIPT_OPTS = [
+    { f: '10-frequenk-enhancer.user.js', label: '网页体验增强', hint: '跳过直播/广告/画质等' },
+    { f: '17-glass-nav.js', label: '隐藏左侧入口', hint: 'AI抖音/放映厅/短剧/小游戏' },
+    { f: '18-hide-assistant.js', label: '隐藏智能助手', hint: '悬浮球' },
+    { f: '21-emoji-manager.js', label: '表情包管理', hint: '批量删除/下载/拖出' }
+  ];
+  var DEFAULT_DISABLED = SCRIPT_OPTS.map(function (o) { return o.f; });
 
   function normalize(o) {
     var out = {};
     KEYS.forEach(function (k) {
       out[k] = (o && typeof o[k] === 'boolean') ? o[k] : DEFAULTS[k];
     });
+    var dis = (o && Array.isArray(o.disabled_scripts)) ? o.disabled_scripts : DEFAULT_DISABLED;
+    out.disabled_scripts = dis.filter(function (x) { return typeof x === 'string'; });
+    out.parseApi = (o && typeof o.parseApi === 'string') ? o.parseApi : '';
     return out;
   }
   var prefs = normalize(window.__DY_PREFS || null);
@@ -223,7 +235,29 @@
   ];
 
   function boxes(scope) {
-    return scope ? [].slice.call(scope.querySelectorAll('input[type="checkbox"]')) : [];
+    return scope ? [].slice.call(scope.querySelectorAll('input[type="checkbox"][data-k]')) : [];
+  }
+  function scriptBoxes(scope) {
+    return scope ? [].slice.call(scope.querySelectorAll('input[type="checkbox"][data-script]')) : [];
+  }
+  function applyExtras(scope, obj) {
+    var dis = (obj && Array.isArray(obj.disabled_scripts)) ? obj.disabled_scripts : DEFAULT_DISABLED;
+    scriptBoxes(scope).forEach(function (b) {
+      b.checked = dis.indexOf(b.getAttribute('data-script')) < 0;
+    });
+    var api = scope ? scope.querySelector('input[data-parse-api]') : null;
+    if (api) api.value = (obj && typeof obj.parseApi === 'string') ? obj.parseApi : '';
+  }
+  function collectSettings() {
+    var next = normalize(readChecked(settings));
+    var dis = [];
+    scriptBoxes(settings).forEach(function (b) {
+      if (!b.checked) dis.push(b.getAttribute('data-script'));
+    });
+    next.disabled_scripts = dis;
+    var api = settings.querySelector('input[data-parse-api]');
+    next.parseApi = api ? api.value.trim() : '';
+    return next;
   }
   function setAll(scope, v) { boxes(scope).forEach(function (b) { b.checked = v; }); }
   function readChecked(scope) {
@@ -303,6 +337,47 @@
     resetSettingsHint();
     settings.appendChild(settingsHint);
 
+    // 功能开关与解析接口
+    var adv = document.createElement('div');
+    adv.style.cssText = 'margin-top:10px;padding:8px;background:rgba(255,255,255,.05);border-radius:6px';
+    var advTitle = document.createElement('div');
+    advTitle.style.cssText = 'font-size:11px;opacity:.55;margin-bottom:4px';
+    advTitle.textContent = '增强脚本（默认关闭，重启生效）';
+    adv.appendChild(advTitle);
+    SCRIPT_OPTS.forEach(function (o) {
+      var lr = document.createElement('label');
+      lr.style.cssText = 'display:flex;align-items:center;gap:7px;padding:3px 0;cursor:pointer;font-size:12px';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.setAttribute('data-script', o.f);
+      cb.style.cssText = 'accent-color:#fe2c55;width:14px;height:14px;cursor:pointer';
+      var tx = document.createElement('span');
+      tx.textContent = o.label + (o.hint ? '（' + o.hint + '）' : '');
+      lr.appendChild(cb);
+      lr.appendChild(tx);
+      adv.appendChild(lr);
+    });
+    var riskNote = document.createElement('div');
+    riskNote.style.cssText = 'font-size:10px;opacity:.45;line-height:1.4;margin-top:4px';
+    riskNote.textContent = '启用即表示你自行遵守平台协议与适用法律，并自行承担相关风险。';
+    adv.appendChild(riskNote);
+    var apiTitle = document.createElement('div');
+    apiTitle.style.cssText = 'font-size:11px;opacity:.55;margin:8px 0 4px';
+    apiTitle.textContent = '下载解析接口（留空使用默认）';
+    adv.appendChild(apiTitle);
+    var apiInput = document.createElement('input');
+    apiInput.type = 'text';
+    apiInput.setAttribute('data-parse-api', '1');
+    apiInput.placeholder = DEFAULT_PARSE_API;
+    apiInput.spellcheck = false;
+    apiInput.style.cssText = 'width:100%;box-sizing:border-box;padding:5px 6px;border:1px solid rgba(255,255,255,.14);border-radius:6px;background:rgba(0,0,0,.25);color:#f2f2f3;font:11px system-ui';
+    adv.appendChild(apiInput);
+    var apiNote = document.createElement('div');
+    apiNote.style.cssText = 'font-size:10px;opacity:.45;line-height:1.4;margin-top:4px';
+    apiNote.textContent = '仅支持 http(s) 地址；使用下载时会把作品链接发送给该接口。';
+    adv.appendChild(apiNote);
+    settings.appendChild(adv);
+
     // 保存位置
     var dirWrap = document.createElement("div");
     dirWrap.style.cssText = "margin-top:10px;padding:8px;background:rgba(255,255,255,.05);border-radius:6px";
@@ -330,7 +405,12 @@
     var r1 = document.createElement('div');
     r1.style.cssText = 'display:flex;gap:6px;margin-top:8px';
     mkBtn('保存默认选项', true, function () {
-      var next = normalize(readChecked(settings));
+      var next = collectSettings();
+      if (next.parseApi && !/^https?:\/\//i.test(next.parseApi)) {
+        toast('解析接口需以 http:// 或 https:// 开头');
+        return;
+      }
+      var prevDisabled = (prefs.disabled_scripts || []).join(',');
       Promise.resolve().then(function () {
         return window.__dySetPrefs(JSON.stringify(next));
       }).then(function (ok) {
@@ -338,8 +418,9 @@
           toast('保存失败');
           return;
         }
+        var restartNeeded = next.disabled_scripts.join(',') !== prevDisabled;
         prefs = next;
-        toast('默认选项已保存');
+        toast(restartNeeded ? '设置已保存，重启程序后生效' : '默认选项已保存');
         console.log('[DouyinSave] prefs saved ' + JSON.stringify(next));
       }).catch(function (e) {
         console.log('[DouyinSave] prefs save fail ' + (e && e.message ? e.message : String(e)));
@@ -353,6 +434,7 @@
     r2.style.cssText = 'display:flex;gap:6px;margin-top:6px';
     mkBtn('恢复默认', false, function () {
       applyChecked(settings, DEFAULTS);
+      applyExtras(settings, { disabled_scripts: DEFAULT_DISABLED, parseApi: '' });
       settingsHint.textContent = '已填入默认值，点「保存默认选项」后生效';
       settingsHint.style.color = '#fe2c55';
     }, r2);
@@ -388,6 +470,7 @@
       if (s.style.display === 'block') { closeSettings(); return; }
       resetSettingsHint();
       applyChecked(s, prefs);
+      applyExtras(s, prefs);
       s.style.display = 'block';
     });
     head.appendChild(h); head.appendChild(gear);

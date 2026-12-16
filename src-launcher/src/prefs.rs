@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 YG
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -6,6 +8,16 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static LOG_LOCK: Mutex<()> = Mutex::new(());
+
+pub const DEFAULT_PARSE_API: &str = "https://parse.rcuts.com:8443/v1/parse";
+
+/// 默认关闭的增强类脚本：用户需在设置中显式开启，自行承担平台协议与使用风险。
+pub const DEFAULT_DISABLED_SCRIPTS: &[&str] = &[
+    "10-frequenk-enhancer.user.js",
+    "17-glass-nav.js",
+    "18-hide-assistant.js",
+    "21-emoji-manager.js",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -18,6 +30,10 @@ pub struct Prefs {
     pub text: bool,
     #[serde(rename = "saveDir", skip_serializing_if = "Option::is_none")]
     pub save_dir: Option<String>,
+    #[serde(rename = "parseApi", skip_serializing_if = "Option::is_none")]
+    pub parse_api: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub disabled_scripts: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -30,7 +46,20 @@ impl Default for Prefs {
             avatar: false,
             text: false,
             save_dir: None,
+            parse_api: None,
+            disabled_scripts: DEFAULT_DISABLED_SCRIPTS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         }
+    }
+}
+
+/// 返回本次下载使用的解析接口：用户自填的 http(s) 地址优先，空值/非法值回退默认接口。
+pub fn resolve_parse_api(prefs: &Prefs) -> String {
+    match prefs.parse_api.as_deref().map(str::trim) {
+        Some(s) if s.starts_with("https://") || s.starts_with("http://") => s.to_string(),
+        _ => DEFAULT_PARSE_API.to_string(),
     }
 }
 

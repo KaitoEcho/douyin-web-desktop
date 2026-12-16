@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT - Copyright (c) 2026 YG */
 // ==UserScript==
 // @name         抖音表情包管理
 // @name:en      Douyin Emoji Manager

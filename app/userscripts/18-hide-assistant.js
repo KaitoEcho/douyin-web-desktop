@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT - Copyright (c) 2026 YG */
 /* 隐藏 SmartFeed 脚本的"智能助手"悬浮球
  *
  * 定位依据（实测，非猜测）：

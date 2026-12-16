@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT - Copyright (c) 2026 YG */
 /* 布局实验室 v2.1 —— LAB_R（默认关闭）
  *
  * 目标定位（v2 修正）：不再按 class 名查询。以当前 .xgplayer 为起点逐层向上，

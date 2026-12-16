@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT - Copyright (c) 2026 YG */
 /* 左侧导航：原生样式 + 只隐藏四个入口（v2.1）
  *
  * 与 v1.3 的区别：不注入任何 CSS、不加悬浮定位、不改宽度/内边距/圆角/背景/
