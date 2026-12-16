@@ -2,7 +2,7 @@
 
 ## 本项目自有代码
 
-`src-launcher/`（Rust 启动器）、`app/userscripts/00-gm-shim.js`、`app/userscripts/05-background-manager.js`、`app/userscripts/16-save-video.js`、`app/userscripts/17-glass-nav.js`、`app/userscripts/18-hide-assistant.js`、`app/userscripts/20-layout-lab.js`、`app/userscripts/21-emoji-manager.js`、`scripts/build-portable.ps1`、`scripts/sign-release.mjs`、`DISCLAIMER.md`、文档与构建脚本。
+`src-launcher/`（Rust 启动器）、`app/userscripts/00-gm-shim.js`、`app/userscripts/05-background-manager.js`、`app/userscripts/16-save-video.js`、`app/userscripts/17-glass-nav.js`、`app/userscripts/18-hide-assistant.js`、`app/userscripts/20-layout-lab.js`、`app/userscripts/21-emoji-manager.js`、`scripts/build-portable.ps1`、`scripts/sign-release.mjs`、`scripts/verify-release.mjs`、`scripts/release.ps1`、`DISCLAIMER.md`、文档与构建脚本。
 
 Copyright (c) 2026 YG。以上自有代码按根目录 `LICENSE`（MIT License）授权，各源文件头部带 `SPDX-License-Identifier: MIT` 标记。MIT 许可仅覆盖上述自有代码，不覆盖下列第三方组件。
 

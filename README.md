@@ -61,7 +61,7 @@ v2.2.1 针对「双击到首个视频播放」做了实测拆解与优化（WebV
 - **非官方标识**：窗口标题改为「抖音（非官方）」，README 首屏与便携包 `使用说明.txt` 均声明非官方第三方工具；程序图标暂沿用现有图标，待有自制替代图标后更换。
 - **增强功能默认关闭**：网页体验增强、隐藏左侧入口、隐藏智能助手、表情包管理四项脚本默认不注入，用户可在下载按钮正下方的齿轮「功能开关」中自行开启，重启程序后生效，风险自负。
 - **解析接口可配置**：右下角 ⬇ → 齿轮设置 →「下载解析接口」可填写自备 http(s) 地址，留空使用默认第三方接口 `https://parse.rcuts.com:8443/v1/parse`；使用下载功能会把作品链接与该接口需要的参数发送给它。
-- **发布检查清单**：见 [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md)。
+- **发布流程**：所有 agent/人工统一使用 `scripts/release.ps1`（自动构建、Ed25519 签名、验签、推送 main、创建带 zip + `.sig` 的 Release 并校验）；详见 [`RELEASING.md`](RELEASING.md) 与 [`AGENTS.md`](AGENTS.md)，检查清单见 [`docs/RELEASE_CHECKLIST.md`](docs/RELEASE_CHECKLIST.md)。
 
 ## 设计理念
 
