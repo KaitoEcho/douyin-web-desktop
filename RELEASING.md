@@ -24,6 +24,14 @@
 4. 提交所有源码与文档改动到 `main`；工作区必须干净（发版脚本只允许构建前 `releases/PACKAGE_SHA256.txt` 处于修改态）。
 5. 可选准备一份发布说明 Markdown 文件。
 
+## 预检（不构建、不发布）
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -PreflightOnly
+```
+
+检查版本一致性、私钥、工作区、分支、origin、`gh` 登录及目标 release/tag 尚不存在，输出 `PREFLIGHT OK` 后退出。正在使用的已发布版本会被明确拦截（需先 bump 版本）。
+
 ## 预览构建（不发布）
 
 ```powershell

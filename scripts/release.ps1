@@ -3,6 +3,10 @@
 #
 # Signed release pipeline for Douyin Web Desktop.
 #
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -PreflightOnly
+#       Run every precondition check (versions, key, clean tree, branch, origin,
+#       gh auth, release/tag absence) and exit without building or publishing.
+#
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1
 #       Build + sign + verify only (dry run). Leaves releases/PACKAGE_SHA256.txt
 #       updated in the working tree; nothing is committed, pushed or published.
@@ -11,12 +15,14 @@
 #       Build + sign + verify, then commit the manifest, push main, create the
 #       GitHub Release with BOTH the zip and the .sig asset, and verify assets.
 #
-# The signing key path comes from -KeyPath or the DWD_SIGNING_KEY environment
-# variable. The private key must stay outside this repository.
+# The signing key path comes from -KeyPath, the DWD_SIGNING_KEY environment
+# variable, or this clone's local git config dwd.signingKeyPath. The private
+# key must stay outside this repository.
 param(
     [string]$KeyPath = $env:DWD_SIGNING_KEY,
     [string]$NotesFile = "",
-    [switch]$Publish
+    [switch]$Publish,
+    [switch]$PreflightOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,6 +38,34 @@ function Fail([string]$Message) {
 
 function Get-Sha256([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower()
+}
+
+# PowerShell 5.1 turns native stderr redirected to PowerShell's error stream
+# into a terminating error when ErrorActionPreference is Stop. Probes such as
+# "gh release view" on a not-yet-existing tag are expected to fail, so run all
+# external commands through this helper and inspect ExitCode explicitly.
+function Invoke-NativeSafe {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @()
+    )
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = @(& $FilePath @Arguments 2>$null)
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    $text = if ($null -eq $output) { '' } else { ($output | Out-String) }
+    return [pscustomobject]@{
+        ExitCode = $code
+        Output = $text
+    }
+}
+
+if ($Publish -and $PreflightOnly) {
+    Fail "use either -Publish or -PreflightOnly, not both"
 }
 
 # --- tool availability -------------------------------------------------------
@@ -82,9 +116,9 @@ if ($buildScriptText -notmatch [regex]::Escape("Douyin Web Desktop v$version")) 
 # Priority: -KeyPath / DWD_SIGNING_KEY, then this clone's local git config
 # `dwd.signingKeyPath` (not tracked or pushed; set once per machine/clone).
 if (-not $KeyPath) {
-    $cfgKey = @(& git -C $Root config --get dwd.signingKeyPath 2>$null)
-    if ($LASTEXITCODE -eq 0 -and $cfgKey.Count -gt 0 -and $cfgKey[0].Trim() -ne '') {
-        $KeyPath = $cfgKey[0].Trim()
+    $cfgProbe = Invoke-NativeSafe -FilePath 'git' -Arguments @('-C', $Root, 'config', '--get', 'dwd.signingKeyPath')
+    if ($cfgProbe.ExitCode -eq 0 -and $cfgProbe.Output.Trim() -ne '') {
+        $KeyPath = $cfgProbe.Output.Trim()
     }
 }
 if (-not $KeyPath) {
@@ -100,9 +134,9 @@ if ($keyFull.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCas
 }
 
 # --- git / auth preconditions ------------------------------------------------
-$statusOutput = @(& git -C $Root status --porcelain 2>&1)
-if ($LASTEXITCODE -ne 0) { Fail "git status failed: $($statusOutput -join ' ')" }
-$statusLines = @($statusOutput | Where-Object { $_ -and $_.Trim() -ne '' })
+$statusProbe = Invoke-NativeSafe -FilePath 'git' -Arguments @('-C', $Root, 'status', '--porcelain')
+if ($statusProbe.ExitCode -ne 0) { Fail "git status failed: $($statusProbe.Output.Trim())" }
+$statusLines = @($statusProbe.Output -split "`r?`n" | Where-Object { $_.Trim() -ne '' })
 foreach ($line in $statusLines) {
     $path = if ($line.Length -ge 3) { $line.Substring(3) } else { $line }
     if ($path -ne 'releases/PACKAGE_SHA256.txt') {
@@ -110,26 +144,36 @@ foreach ($line in $statusLines) {
     }
 }
 
-$branch = (& git -C $Root rev-parse --abbrev-ref HEAD 2>&1 | Out-String).Trim()
+$branchProbe = Invoke-NativeSafe -FilePath 'git' -Arguments @('-C', $Root, 'rev-parse', '--abbrev-ref', 'HEAD')
+if ($branchProbe.ExitCode -ne 0) { Fail "cannot read current branch: $($branchProbe.Output.Trim())" }
+$branch = $branchProbe.Output.Trim()
 if ($branch -ne 'main') { Fail "releases must be made from branch 'main', currently '$branch'" }
 
-$remote = (& git -C $Root remote get-url origin 2>&1 | Out-String).Trim()
+$remoteProbe = Invoke-NativeSafe -FilePath 'git' -Arguments @('-C', $Root, 'remote', 'get-url', 'origin')
+if ($remoteProbe.ExitCode -ne 0) { Fail "cannot read origin remote: $($remoteProbe.Output.Trim())" }
+$remote = $remoteProbe.Output.Trim()
 if ($remote -notmatch 'github\.com[:/]KaitoEcho/douyin-web-desktop(\.git)?$') {
     Fail "origin must be KaitoEcho/douyin-web-desktop (old clients hard-code this repository); got: $remote"
 }
 
-& gh auth status 2>&1 | Out-Null
-if ($LASTEXITCODE -ne 0) { Fail "gh CLI is not authenticated; run 'gh auth login' first" }
+$authProbe = Invoke-NativeSafe -FilePath 'gh' -Arguments @('auth', 'status')
+if ($authProbe.ExitCode -ne 0) { Fail "gh CLI is not authenticated; run 'gh auth login' first" }
 
-if ($Publish) {
-    & gh release view "v$version" -R $RepoName --json tagName 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) {
+$needAbsenceCheck = $Publish -or $PreflightOnly
+if ($needAbsenceCheck) {
+    $releaseProbe = Invoke-NativeSafe -FilePath 'gh' -Arguments @('release', 'view', "v$version", '-R', $RepoName, '--json', 'tagName')
+    if ($releaseProbe.ExitCode -eq 0) {
         Fail "GitHub Release v$version already exists. Bump VERSION and matching files before releasing again."
     }
-    & gh api "repos/$RepoName/git/ref/tags/v$version" 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) {
+    $tagProbe = Invoke-NativeSafe -FilePath 'gh' -Arguments @('api', "repos/$RepoName/git/ref/tags/v$version")
+    if ($tagProbe.ExitCode -eq 0) {
         Fail "tag v$version already exists. Bump VERSION and matching files before releasing again."
     }
+}
+
+if ($PreflightOnly) {
+    Write-Host "[release] PREFLIGHT OK: v$version is ready to build; release/tag v$version do not exist yet; branch=$branch; remote=$RepoName"
+    exit 0
 }
 
 # --- build + sign + verify ---------------------------------------------------
@@ -183,9 +227,9 @@ foreach ($line in $manifestLines) {
 if (-not $hasZipLine) { Fail "releases/PACKAGE_SHA256.txt has no line for $ZipName" }
 if ($manifestProblems.Count -gt 0) { Fail ("manifest verification failed: " + ($manifestProblems -join '; ')) }
 
-$afterStatus = @(& git -C $Root status --porcelain 2>&1)
-if ($LASTEXITCODE -ne 0) { Fail "git status failed after build" }
-$afterLines = @($afterStatus | Where-Object { $_ -and $_.Trim() -ne '' })
+$afterProbe = Invoke-NativeSafe -FilePath 'git' -Arguments @('-C', $Root, 'status', '--porcelain')
+if ($afterProbe.ExitCode -ne 0) { Fail "git status failed after build: $($afterProbe.Output.Trim())" }
+$afterLines = @($afterProbe.Output -split "`r?`n" | Where-Object { $_.Trim() -ne '' })
 foreach ($line in $afterLines) {
     $path = if ($line.Length -ge 3) { $line.Substring(3) } else { $line }
     if ($path -ne 'releases/PACKAGE_SHA256.txt') {
@@ -201,22 +245,25 @@ if (-not $Publish) {
 }
 
 # --- commit manifest, push main before creating any tag/release --------------
-& git -C $Root add -- releases/PACKAGE_SHA256.txt
-if ($LASTEXITCODE -ne 0) { Fail "git add failed" }
-& git -C $Root diff --cached --quiet
-if ($LASTEXITCODE -ne 0) {
-    & git -C $Root commit -m "release: v$version"
-    if ($LASTEXITCODE -ne 0) { Fail "git commit failed" }
+$addProbe = Invoke-NativeSafe -FilePath 'git' -Arguments @('-C', $Root, 'add', '--', 'releases/PACKAGE_SHA256.txt')
+if ($addProbe.ExitCode -ne 0) { Fail "git add failed: $($addProbe.Output.Trim())" }
+$diffProbe = Invoke-NativeSafe -FilePath 'git' -Arguments @('-C', $Root, 'diff', '--cached', '--quiet')
+if ($diffProbe.ExitCode -ne 0) {
+    $commitProbe = Invoke-NativeSafe -FilePath 'git' -Arguments @('-C', $Root, 'commit', '-m', "release: v$version")
+    if ($commitProbe.ExitCode -ne 0) { Fail "git commit failed: $($commitProbe.Output.Trim())" }
 }
-$localHead = (& git -C $Root rev-parse HEAD 2>&1 | Out-String).Trim()
+$headProbe = Invoke-NativeSafe -FilePath 'git' -Arguments @('-C', $Root, 'rev-parse', 'HEAD')
+if ($headProbe.ExitCode -ne 0) { Fail "cannot read local HEAD: $($headProbe.Output.Trim())" }
+$localHead = $headProbe.Output.Trim()
 
-& git -C $Root push origin main
-if ($LASTEXITCODE -ne 0) {
-    Fail "git push failed; NO GitHub Release was created. Fix network/auth and retry with -Publish (do not create a release by hand)."
+$pushProbe = Invoke-NativeSafe -FilePath 'git' -Arguments @('-C', $Root, 'push', 'origin', 'main')
+if ($pushProbe.ExitCode -ne 0) {
+    Fail "git push failed; NO GitHub Release was created. Fix network/auth and retry with -Publish (do not create a release by hand). Output: $($pushProbe.Output.Trim())"
 }
 
-$remoteMain = (& gh api "repos/$RepoName/git/ref/heads/main" --jq '.object.sha' 2>&1 | Out-String).Trim()
-if ($LASTEXITCODE -ne 0) { Fail "cannot read remote main after push: $remoteMain" }
+$remoteMainProbe = Invoke-NativeSafe -FilePath 'gh' -Arguments @('api', "repos/$RepoName/git/ref/heads/main", '--jq', '.object.sha')
+if ($remoteMainProbe.ExitCode -ne 0) { Fail "cannot read remote main after push: $($remoteMainProbe.Output.Trim())" }
+$remoteMain = $remoteMainProbe.Output.Trim()
 if ($remoteMain -ne $localHead) {
     Fail "remote main ($remoteMain) != local HEAD ($localHead); refusing to create a release with the wrong commit."
 }
@@ -241,15 +288,20 @@ try {
     Fail "failed to prepare release notes: $($_.Exception.Message)"
 }
 
-& gh release create "v$version" $zipPath $sigPath -R $RepoName --title "Douyin Web Desktop v$version" --notes-file $notesPath --target main --latest
-$createExit = $LASTEXITCODE
+$createProbe = Invoke-NativeSafe -FilePath 'gh' -Arguments @('release', 'create', "v$version", $zipPath, $sigPath, '-R', $RepoName, '--title', "Douyin Web Desktop v$version", '--notes-file', $notesPath, '--target', 'main', '--latest')
+$createExit = $createProbe.ExitCode
+$createOutput = $createProbe.Output.Trim()
 Remove-Item -LiteralPath $notesPath -Force -ErrorAction SilentlyContinue
-if ($createExit -ne 0) { Fail "gh release create failed" }
+if ($createExit -ne 0) { Fail "gh release create failed: $createOutput" }
 
 # --- verify published release ------------------------------------------------
-$relJson = (& gh release view "v$version" -R $RepoName --json tagName,isDraft,isPrerelease,assets,url 2>&1 | Out-String)
-if ($LASTEXITCODE -ne 0) { Fail "cannot read back release v$version`: $relJson" }
-$rel = $relJson | ConvertFrom-Json
+$relProbe = Invoke-NativeSafe -FilePath 'gh' -Arguments @('release', 'view', "v$version", '-R', $RepoName, '--json', 'tagName,isDraft,isPrerelease,assets,url')
+if ($relProbe.ExitCode -ne 0) { Fail "cannot read back release v$version`: $($relProbe.Output.Trim())" }
+try {
+    $rel = $relProbe.Output | ConvertFrom-Json
+} catch {
+    Fail "release metadata is not valid JSON: $($relProbe.Output.Trim())"
+}
 if ($rel.isDraft -or $rel.isPrerelease) { Fail "release v$version is draft/prerelease" }
 $assetNames = @($rel.assets | ForEach-Object { $_.name })
 if (-not (($assetNames -contains $ZipName) -and ($assetNames -contains $SigName))) {
@@ -264,14 +316,16 @@ if ($sigAsset.digest -and $sigAsset.digest.ToLower() -ne "sha256:$sigHash") {
     Fail "remote signature digest $($sigAsset.digest) != local sha256:$sigHash"
 }
 
-$tagCommit = (& gh api "repos/$RepoName/commits/v$version" --jq '.sha' 2>&1 | Out-String).Trim()
-if ($LASTEXITCODE -ne 0) { Fail "cannot resolve release tag commit: $tagCommit" }
+$tagProbe2 = Invoke-NativeSafe -FilePath 'gh' -Arguments @('api', "repos/$RepoName/commits/v$version", '--jq', '.sha')
+if ($tagProbe2.ExitCode -ne 0) { Fail "cannot resolve release tag commit: $($tagProbe2.Output.Trim())" }
+$tagCommit = $tagProbe2.Output.Trim()
 if ($tagCommit -ne $localHead) {
     Fail "tag v$version points to $tagCommit, expected pushed main HEAD $localHead"
 }
 
-$latestTag = (& gh api "repos/$RepoName/releases/latest" --jq '.tag_name' 2>&1 | Out-String).Trim()
-if ($LASTEXITCODE -ne 0) { Fail "cannot read latest release: $latestTag" }
+$latestProbe = Invoke-NativeSafe -FilePath 'gh' -Arguments @('api', "repos/$RepoName/releases/latest", '--jq', '.tag_name')
+if ($latestProbe.ExitCode -ne 0) { Fail "cannot read latest release: $($latestProbe.Output.Trim())" }
+$latestTag = $latestProbe.Output.Trim()
 if ($latestTag -ne "v$version") { Fail "release v$version is not the latest release (latest=$latestTag)" }
 
 Write-Host "[release] PUBLISHED: $($rel.url)"
