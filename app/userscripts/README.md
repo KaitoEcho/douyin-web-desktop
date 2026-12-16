@@ -6,15 +6,14 @@
 | 文件 | 作用 | 许可 |
 |---|---|---|
 | 05-background-manager.js | 最小化/隐藏时暂停正在播放的视频；恢复后等待用户手动继续 | 自有 |
-| 00-gm-shim.js | GM_* 兼容层 | 自有 |
+| 00-gm-shim.js | GM_* 兼容层 + 右下角齿轮「功能开关」面板 | 自有 |
 | 10-frequenk-enhancer.user.js | 网页抖音体验增强 6.1 | GPL-3.0 |
-| 11-akface-fullscreen.user.js | 全屏优化 1.2.10 | GPL-3.0 |
-| 15-akface-download.user.js | 通用视频嗅探 22.3 | MIT |
+| 11-akface-fullscreen.user.js | 全屏优化 1.2.10（修改版：移除问题反馈菜单） | GPL-3.0 |
 | 16-save-video.js | 下载按钮与面板 | 自有 |
 | 17-glass-nav.js | 左侧导航隐藏 4 项 | 自有 |
 | 18-hide-assistant.js | 隐藏智能助手悬浮球 | 自有 |
 | 20-layout-lab.js | 布局实验（默认关闭） | 自有 |
 | 21-emoji-manager.js | 抖音收藏表情包批量管理 v2.2（正式内置）：虚拟网格流畅滚动、图片调度、圆圈勾选、拖选、全选、指定与批量删除、删后服务端核对、悬浮按钮可拖动、下载选中（默认自动转 PNG/GIF，可选 WebP 原图 / PNG / JPG / GIF；单张另存为 / 多张选文件夹 / Ctrl+S）、长按拖出到其他应用；详见 `docs/emoji-manager/` | 自有 |
 
-**未包含**：12-douyinplus、13-smartfeed —— 文件头无许可证声明，请按 docs/THIRD_PARTY_DEPENDENCIES.md 自行获取。v2.2.1 起移除了未被引用的历史 `00-vue.min.js`（实为 Vue 2.7.16），需要旧版 12/13 脚本时请自行获取 Vue 运行时。
-停用脚本：把后缀改成 `.disabled`。
+**未包含**：12-douyinplus、13-smartfeed —— 文件头无许可证声明，请按 docs/THIRD_PARTY_DEPENDENCIES.md 自行获取。v2.2.1 起移除了未被引用的历史 `00-vue.min.js`（实为 Vue 2.7.16），v2.2.4 起移除了视频嗅探脚本 `15-akface-download.user.js`。
+停用脚本：增强类脚本（10/17/18/21）在右下角齿轮「功能开关」中勾选并重启生效；也可以把后缀改成 `.disabled`。

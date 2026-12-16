@@ -30,10 +30,9 @@
 | 文件 | 版本 | 作者 | 许可 | 说明 |
 |---|---|---|---|---|
 | `10-frequenk-enhancer.user.js` | 6.1 | Frequenk | GPL-3.0 | 完整 GPL-3.0 文本见 `licenses/GPL-3.0.txt`；源码即本仓库该文件及上游 greasyfork.org/scripts/539942 |
-| `11-akface-fullscreen.user.js` | 1.2.10 | akace | GPL-3.0 | 完整 GPL-3.0 文本见 `licenses/GPL-3.0.txt`；源码即本仓库该文件及上游 github.com/akFace/userScript |
-| `15-akface-download.user.js` | 22.3 | jw23 | MIT | 保留文件头许可声明 |
+| `11-akface-fullscreen.user.js` | 1.2.10（修改版） | akace | GPL-3.0 | 完整 GPL-3.0 文本见 `licenses/GPL-3.0.txt`；2026-12-16 移除问题反馈菜单命令，修改后的源码即本仓库该文件；上游 github.com/akFace/userScript |
 
-> 自带许可证的第三方脚本不随项目自有代码的 MIT 许可变更；详见 `LICENSES.md` 的 GPL-3.0 合规说明。
+> 自带许可证的第三方脚本不随项目自有代码的 MIT 许可变更；详见 `LICENSES.md` 的 GPL-3.0 合规说明。v2.2.4 起已移除原先随包分发的 `15-akface-download.user.js`（MIT）。
 
 ## 未打包（许可不明）
 

@@ -10,8 +10,7 @@
 // @match        *://*.kuaishou.com/*
 // @license      GPL-3.0 License
 // @run-at       document-start
-// @grant    GM_registerMenuCommand
-// @grant    GM_unregisterMenuCommand
+// Modified by Douyin Web Desktop project on 2026-12-16: removed the issue-feedback menu command.
 // @namespace    https://greasyfork.org/scripts/508672
 // @supportURL   https://greasyfork.org/users/1368522
 // @homepageURL  https://github.com/akFace/userScript
@@ -22,13 +21,6 @@
 (() => {
   "use strict";
   if (window.top !== window.self) return;
-
-  GM_registerMenuCommand("📣问题反馈", () => {
-    const r = confirm("确定要创建问题反馈吗？");
-    if (r == true) {
-      window.open("https://github.com/akFace/userScript/issues/new");
-    }
-  });
 
   function watchUrlChange(callback) {
     let lastUrl = location.href;

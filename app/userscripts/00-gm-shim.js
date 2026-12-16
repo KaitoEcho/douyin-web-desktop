@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: MIT - Copyright (c) 2026 YG */
-/* GM_* 兼容层：让 Tampermonkey 用户脚本能直接在启动器里注入运行（无需安装扩展） */
+/* GM_* 兼容层：让 Tampermonkey 用户脚本能直接在启动器里注入运行（无需安装扩展）
+ * 右下角齿轮（位于下载按钮正下方）承载「功能开关」：控制增强脚本是否注入，保存后重启程序生效。
+ */
 (function () {
   'use strict';
   if (window.top !== window.self) return;
   if (window.__GM_SHIM__) return;
-  window.__GM_SHIM__ = '1.2';
+  window.__GM_SHIM__ = '1.3';
 
   var P = 'gmshim:';
 
@@ -82,8 +84,14 @@
   window.__GM_MENU__ = menu;
   var btn = null, panel = null, btnTimer = null;
 
-  // 右下角悬浮菜单键（位于下载按钮正下方）：鼠标靠近右下角时才淡入，
-  // 平时完全隐藏，避免遮挡抖音的左侧导航和顶部功能。
+  var SCRIPT_OPTS = [
+    { f: '10-frequenk-enhancer.user.js', label: '网页体验增强' },
+    { f: '17-glass-nav.js', label: '隐藏左侧入口' },
+    { f: '18-hide-assistant.js', label: '隐藏智能助手' },
+    { f: '21-emoji-manager.js', label: '表情包管理' }
+  ];
+
+  // 右下角齿轮（位于下载按钮正下方）：鼠标靠近右下角时才淡入，平时完全隐藏。
   var ZONE_R = 110, ZONE_B = 200;
   var winW = window.innerWidth, winH = window.innerHeight;
   var lastInside = false, lastMoveTs = 0;
@@ -105,42 +113,85 @@
     }
   }
 
+  function readDisabled() {
+    var p = window.__DY_PREFS;
+    return (p && Array.isArray(p.disabled_scripts)) ? p.disabled_scripts.slice() : [];
+  }
+
   function renderPanel() {
     if (!panel) {
       panel = document.createElement('div');
-      panel.style.cssText = 'position:fixed;right:56px;bottom:102px;min-width:180px;max-width:320px;padding:6px;' +
-        'background:rgba(20,20,20,.92);color:#fff;border-radius:10px;font:13px/1.6 system-ui,sans-serif;' +
-        'z-index:2147483647;box-shadow:0 4px 16px rgba(0,0,0,.45);display:none';
+      panel.style.cssText = 'position:fixed;right:56px;bottom:102px;width:196px;padding:10px 12px;' +
+        'background:rgba(20,20,22,.95);color:#f2f2f3;border-radius:12px;font:12px/1.55 system-ui,sans-serif;' +
+        'z-index:2147483647;box-shadow:0 6px 20px rgba(0,0,0,.5);display:none';
       panel.addEventListener('click', function (ev) { ev.stopPropagation(); });
-      (document.documentElement).appendChild(panel);
+      document.documentElement.appendChild(panel);
     }
     panel.textContent = '';
-    if (!menu.length) {
-      var e = document.createElement('div');
-      e.textContent = '（无脚本菜单）';
-      e.style.cssText = 'padding:4px 8px;opacity:.6';
-      panel.appendChild(e);
-    }
-    menu.forEach(function (m) {
-      var it = document.createElement('div');
-      it.textContent = m.name;
-      it.style.cssText = 'padding:5px 8px;border-radius:6px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
-      it.addEventListener('mouseenter', function () { it.style.background = 'rgba(255,255,255,.14)'; });
-      it.addEventListener('mouseleave', function () { it.style.background = 'transparent'; });
-      it.addEventListener('click', function (ev) {
-        ev.stopPropagation();
-        closePanel();
-        try { m.fn(); } catch (err) { console.warn('[gm-shim] menu error', err); }
-      });
-      panel.appendChild(it);
+    var head = document.createElement('div');
+    head.textContent = '功能开关';
+    head.style.cssText = 'font-size:12px;font-weight:600;margin-bottom:4px;opacity:.92';
+    panel.appendChild(head);
+    var dis = readDisabled();
+    SCRIPT_OPTS.forEach(function (o) {
+      var lr = document.createElement('label');
+      lr.style.cssText = 'display:flex;align-items:center;gap:7px;padding:4px 2px;cursor:pointer';
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.setAttribute('data-script', o.f);
+      cb.checked = dis.indexOf(o.f) < 0;
+      cb.style.cssText = 'accent-color:#fe2c55;width:14px;height:14px;cursor:pointer;margin:0';
+      var tx = document.createElement('span');
+      tx.textContent = o.label;
+      lr.appendChild(cb);
+      lr.appendChild(tx);
+      panel.appendChild(lr);
     });
+    var note = document.createElement('div');
+    note.textContent = '更改后重启程序生效；启用即表示你自行遵守平台协议与法律，并自行承担相关风险。';
+    note.style.cssText = 'font-size:10px;opacity:.5;line-height:1.4;margin:5px 0 7px';
+    panel.appendChild(note);
+    var save = document.createElement('button');
+    save.textContent = '保存';
+    save.style.cssText = 'width:100%;padding:5px 0;border:none;border-radius:7px;cursor:pointer;font:12px system-ui;background:#fe2c55;color:#fff';
+    save.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      var list = [];
+      [].slice.call(panel.querySelectorAll('input[data-script]')).forEach(function (b) {
+        if (!b.checked) list.push(b.getAttribute('data-script'));
+      });
+      if (typeof window.__dySetPrefs !== 'function') {
+        note.textContent = '当前环境无法保存设置';
+        note.style.color = '#fe2c55';
+        return;
+      }
+      var base = Object.assign({}, window.__DY_PREFS || {});
+      base.disabled_scripts = list;
+      Promise.resolve().then(function () {
+        return window.__dySetPrefs(JSON.stringify(base));
+      }).then(function (ok) {
+        if (ok === false) {
+          note.textContent = '保存失败';
+          note.style.color = '#fe2c55';
+          return;
+        }
+        window.__DY_PREFS = base;
+        note.textContent = '已保存，重启程序后生效';
+        note.style.color = '#7bd88f';
+      }).catch(function (e) {
+        note.textContent = '保存失败：' + ((e && e.message) || '未知错误');
+        note.style.color = '#fe2c55';
+      });
+    });
+    panel.appendChild(save);
   }
 
   function ensureButton() {
     if (btn) return;
     btn = document.createElement('div');
     btn.textContent = '\u2699';
-    btn.title = '脚本菜单';
+    btn.title = '功能开关';
     btn.style.cssText = 'position:fixed;right:17px;bottom:102px;width:32px;height:32px;line-height:30px;text-align:center;' +
       'font-size:17px;color:#fff;background:rgba(20,20,20,.72);border-radius:50%;cursor:pointer;' +
       'z-index:2147483647;user-select:none;font-family:system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.35);' +
@@ -152,7 +203,7 @@
       panel.style.display = panel.style.display === 'block' ? 'none' : 'block';
     });
     btn.addEventListener('mouseenter', function () { lastInside = true; showBtn(true); });
-    (document.documentElement).appendChild(btn);
+    document.documentElement.appendChild(btn);
 
     window.addEventListener('resize', function () {
       winW = window.innerWidth;
@@ -176,16 +227,9 @@
     });
   }
 
-  function renderMenu() {
-    if (!menu.length) return;
-    if (document.documentElement) ensureButton(); else document.addEventListener('DOMContentLoaded', ensureButton, { once: true });
-    if (panel && panel.style.display === 'block') renderPanel();
-  }
-
-  function GM_registerMenuCommand(name, fn) { menu.push({ id: name, name: name, fn: fn }); renderMenu(); return name; }
+  function GM_registerMenuCommand(name, fn) { menu.push({ id: name, name: name, fn: fn }); return name; }
   function GM_unregisterMenuCommand(id) {
     for (var i = menu.length - 1; i >= 0; i--) if (menu[i].id === id) menu.splice(i, 1);
-    if (panel && panel.style.display === 'block') renderPanel();
   }
 
   function GM_notification(o) { try { console.log('[gm-shim] notify:', typeof o === 'string' ? o : (o && o.text)); } catch (e) {} }
@@ -208,4 +252,7 @@
     GM_info: { script: { name: 'injected', version: '1.0' }, scriptHandler: 'launcher', version: '1.0' },
     unsafeWindow: window
   });
+
+  if (document.documentElement) ensureButton();
+  else document.addEventListener('DOMContentLoaded', ensureButton, { once: true });
 })();

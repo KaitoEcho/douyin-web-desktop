@@ -12,12 +12,13 @@ Copyright (c) 2026 YG。以上自有代码按根目录 `LICENSE`（MIT License�
 |---|---|---|---|---|---|
 | 网页抖音体验增强 (10-frequenk) | 6.1 | Frequenk | **GPL-3.0** | greasyfork.org/scripts/539942 | 保留完整许可证文本、版权声明与对应源码 |
 | 抖音全屏优化 (11-akface) | 1.2.10 | akace | **GPL-3.0** | github.com/akFace/userScript | 保留完整许可证文本、版权声明与对应源码 |
-| Universal Video Sniffer (15) | 22.3 | jw23 | **MIT** | tampermonkey 社区 | 保留版权头与许可声明 |
 | gifenc | 1.0.3 | Matt DesLauriers | **MIT** | github.com/mattdesl/gifenc | 保留版权头与许可声明（内嵌于 21-emoji-manager.js） |
 
 ## GPL-3.0 合规说明
 
 - `app/userscripts/10-frequenk-enhancer.user.js` 与 `app/userscripts/11-akface-fullscreen.user.js` 按 **GPL-3.0** 分发；GPL-3.0 完整文本见 [`licenses/GPL-3.0.txt`](licenses/GPL-3.0.txt)。
+- 本项目分发的 `11-akface-fullscreen.user.js` 是修改版：2026-12-16 移除了原「问题反馈」菜单命令（文件头已标注修改说明），仍按 GPL-3.0 授权，修改后的源码即本仓库该文件；上游原版见 github.com/akFace/userScript。
+- v2.2.4 起不再随包分发 `15-akface-download.user.js`（Universal Video Sniffer，MIT），相关视频嗅探与并发下载数功能已删除。
 - 这两个脚本的版权归原作者所有，其许可证独立于本项目自有代码的 MIT 许可，不能由本项目单方面改为 MIT 或附加额外限制。
 - 对应源码可直接从本仓库 `app/userscripts/` 获取，上游来源见上表；`scripts/build-portable.ps1` 打包时会自动把 `licenses/GPL-3.0.txt`、`LICENSES.md` 与 `DISCLAIMER.md` 复制进便携包，便携包不单独删改第三方许可证文本与版权信息。
 - 如适用法律认定 GPL-3.0 脚本与本项目自有代码构成结合作品，则包含它们的整体分发包按 GPL-3.0 兼容方式提供；项目自有代码的 MIT 许可与 GPL-3.0 兼容。
