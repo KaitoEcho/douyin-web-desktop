@@ -3,8 +3,8 @@
 // @name         抖音表情包管理
 // @name:en      Douyin Emoji Manager
 // @namespace    local.douyin.emoji.manager
-// @version      2.2.0
-// @description  批量读取、预览、勾选、拖选、全选、指定与批量删除抖音网页版收藏表情包；支持下载到本地（自动转 PNG/GIF）、长按拖出到其他应用
+// @version      2.2.2
+// @description  批量读取、预览、勾选、拖选、全选、指定与批量删除抖音网页版收藏表情包；支持下载到本地（自动转 PNG/GIF）、长按拖出到其他应用；v2.2.2 入口移至右下角并渐入渐出；v2.2.1 分页并发预取 + 首屏渐进渲染 + 缓存
 // @match        https://www.douyin.com/*
 // @match        https://douyin.com/*
 // @run-at       document-idle
@@ -16,7 +16,7 @@
 
   if (window.top !== window.self) return;
   if (window.__DQ_EMOJI_MANAGER__) return;
-  window.__DQ_EMOJI_MANAGER__ = '2.2.0';
+  window.__DQ_EMOJI_MANAGER__ = '2.2.2';
 
   // ---------------------------------------------------------------------------
   // API layer (mirrors www.douyin.com web bundle requests)
@@ -27,8 +27,10 @@
     collect: '/aweme/v1/web/im/resource/sticker/collect'
   };
   var STICKER_TYPE_CUSTOM = 2;
-  var PAGE_SIZE = 20;
+  var PAGE_SIZE = 200;
   var MAX_PAGES = 500;
+  var PARALLEL_PAGES = 4;
+  var REFRESH_AFTER_MS = 15000;
 
   function getWebId() {
     try {
@@ -273,32 +275,43 @@
     };
   }
 
+  async function requestStickerPage(cursor) {
+    var res = await apiRequest('GET', API.list, {
+      scenes: 'CUSTOM_STICKER_PAGE',
+      custom_cursor: cursor,
+      custom_limit: PAGE_SIZE
+    });
+    if (res.status_code !== 0) {
+      if (res.status_code === 8 || /登录/.test(String(res.status_msg || ''))) {
+        throw new Error('未登录或登录已失效，请先在抖音网页版登录后再试');
+      }
+      throw new Error('读取表情失败：' + (res.status_msg || ('status_code=' + res.status_code)));
+    }
+    var pageInfo = res.custom_sticker_page_list || {};
+    var resources = Array.isArray(pageInfo.resources) ? pageInfo.resources : [];
+    var stickers = [];
+    resources.forEach(function (r) {
+      if (r && Array.isArray(r.stickers)) {
+        r.stickers.forEach(function (s) { stickers.push(s); });
+      }
+    });
+    var total = Number(pageInfo.total_counts);
+    return {
+      stickers: stickers,
+      next: pageInfo.next_cursor,
+      completed: !!pageInfo.is_completed,
+      totalCounts: isFinite(total) && total >= 0 ? total : null
+    };
+  }
+
   async function fetchAllStickers(onPage) {
     var all = [];
     var seen = new Set();
-    var cursor = 0;
     var skipped = 0;
-    for (var page = 0; page < MAX_PAGES; page++) {
-      var res = await apiRequest('GET', API.list, {
-        scenes: 'CUSTOM_STICKER_PAGE',
-        custom_cursor: cursor,
-        custom_page_size: PAGE_SIZE
-      });
-      if (res.status_code !== 0) {
-        if (res.status_code === 8 || /登录/.test(String(res.status_msg || ''))) {
-          throw new Error('未登录或登录已失效，请先在抖音网页版登录后再试');
-        }
-        throw new Error('读取表情失败：' + (res.status_msg || ('status_code=' + res.status_code)));
-      }
-      var pageInfo = res.custom_sticker_page_list || {};
-      var resources = Array.isArray(pageInfo.resources) ? pageInfo.resources : [];
-      var stickers = [];
-      resources.forEach(function (r) {
-        if (r && Array.isArray(r.stickers)) {
-          r.stickers.forEach(function (s) { stickers.push(s); });
-        }
-      });
-      stickers.forEach(function (s) {
+    var pageNo = 0;
+
+    function absorb(page) {
+      page.stickers.forEach(function (s) {
         var item = normalizeSticker(s);
         if (!item) { skipped++; return; }
         var key = item.idStr || item.primaryUrl;
@@ -306,12 +319,68 @@
         seen.add(key);
         all.push(item);
       });
-      if (typeof onPage === 'function') onPage(all.length, skipped, page + 1);
-      var next = pageInfo.next_cursor;
-      var completed = pageInfo.is_completed;
-      if (completed || stickers.length === 0) break;
-      if (next === undefined || next === null || Number(next) === Number(cursor)) break;
-      cursor = next;
+      pageNo++;
+      if (typeof onPage === 'function') onPage(all.slice(), skipped, pageNo);
+      return page.stickers.length;
+    }
+
+    async function continueSequential(cur, firstPage) {
+      var page = firstPage;
+      for (;;) {
+        var len = absorb(page);
+        if (page.completed || len === 0) return;
+        var n = page.next;
+        if (n === undefined || n === null || Number(n) === Number(cur)) return;
+        cur = n;
+        if (pageNo >= MAX_PAGES) return;
+        page = await requestStickerPage(cur);
+      }
+    }
+
+    var cursor = 0;
+    var first = await requestStickerPage(cursor);
+    var firstLen = absorb(first);
+    if (first.completed || firstLen === 0) return all;
+    var next = first.next;
+    if (next === undefined || next === null || Number(next) === Number(cursor)) return all;
+
+    // 服务端忽略 custom_page_size（实测固定 79 条/页）；custom_limit 有效且上限 200（传 500 仍返回 200）。
+    // next_cursor 是固定步长偏移：先用首页确认步长，再按 total_counts 推导剩余页游标，最多 4 页并发预取。
+    var step = Number(next) - Number(cursor);
+    var total = first.totalCounts;
+    var expectedPages = (total !== null && step > 0 && Math.floor(step) === step)
+      ? Math.min(MAX_PAGES, Math.ceil(total / step))
+      : 0;
+    if (expectedPages <= 1) {
+      await continueSequential(next, await requestStickerPage(next));
+      return all;
+    }
+
+    var nextPageIdx = 1;
+    var fallbackCursor = null;
+    while (nextPageIdx < expectedPages && pageNo < MAX_PAGES && fallbackCursor === null) {
+      var wave = [];
+      for (var k = 0; k < PARALLEL_PAGES && nextPageIdx < expectedPages && pageNo + wave.length < MAX_PAGES; k++) {
+        wave.push({ idx: nextPageIdx, cursor: Number(cursor) + nextPageIdx * step });
+        nextPageIdx++;
+      }
+      if (!wave.length) break;
+      var results = await Promise.all(wave.map(function (w) { return requestStickerPage(w.cursor); }));
+      for (var j = 0; j < results.length; j++) {
+        var page = results[j];
+        var expectCursor = wave[j].cursor;
+        var len = absorb(page);
+        if (page.completed || len === 0) return all;
+        var pageNext = page.next;
+        if (pageNext === undefined || pageNext === null || Number(pageNext) === Number(expectCursor)) return all;
+        if (Number(pageNext) !== expectCursor + step) {
+          fallbackCursor = pageNext;
+          break;
+        }
+      }
+    }
+    if (fallbackCursor !== null && pageNo < MAX_PAGES) {
+      await continueSequential(fallbackCursor, await requestStickerPage(fallbackCursor));
     }
     return all;
   }
@@ -366,10 +435,13 @@
   var marqueeEl = null;
   var drag = null;
   var suppressClickUntil = 0;
-  var fabDrag = null;
-  var fabSuppressClickUntil = 0;
-  var fabResizeTimer = 0;
-  var FAB_POS_KEY = 'dq_emoji_fab_pos_v1';
+  var fabBtnTimer = 0;
+  var fabLastInside = false;
+  var fabLastMoveTs = 0;
+  var fabWinW = window.innerWidth;
+  var fabWinH = window.innerHeight;
+  var FAB_ZONE_R = 110;
+  var FAB_ZONE_B = 200;
   var currentDelete = null;
   var dialogConfirmAction = null;
   var searchTimer = 0;
@@ -411,23 +483,22 @@ button, input { font-family: inherit; }
 button { -webkit-tap-highlight-color: transparent; }
 
 .fab {
-  position: fixed; left: 92px; top: 10px; z-index: 5;
-  display: inline-flex; align-items: center; gap: 7px;
-  height: 34px; padding: 0 12px 0 9px;
-  border-radius: 999px; border: 1px solid rgba(255,255,255,.1);
-  background: rgba(13,14,19,.82); color: #f2f3f5; font-size: 13px; font-weight: 500; letter-spacing: .1px;
-  cursor: pointer; box-shadow: 0 6px 20px rgba(0,0,0,.35);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-  transition: transform .16s cubic-bezier(.2,.8,.2,1), background .16s, border-color .16s, box-shadow .16s;
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  position: fixed; right: 17px; bottom: 54px; z-index: 2147483647;
+  display: flex; align-items: center; justify-content: center;
+  width: 32px; height: 32px; padding: 0;
+  border: none; border-radius: 50%;
+  background: rgba(20,20,20,.72); color: #fff;
+  cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.35);
+  opacity: 0; pointer-events: none;
+  transition: opacity .18s;
+  font-family: system-ui, sans-serif;
   touch-action: none; user-select: none; -webkit-user-select: none;
 }
-.fab:hover { transform: translateY(-1px); background: rgba(22,24,32,.94); border-color: rgba(255,255,255,.18); box-shadow: 0 10px 26px rgba(0,0,0,.42); }
-.fab:active { transform: translateY(0) scale(.98); }
-.fab.dragging { cursor: grabbing; transition: none; opacity: .92; transform: none; }
-.fab .ico { width: 17px; height: 17px; display: inline-flex; align-items: center; justify-content: center; color: #ff3b5c; }
+.fab.show { opacity: .9; pointer-events: auto; }
+.fab:hover { background: rgba(20,20,20,.88); }
+.fab:focus-visible { outline: 2px solid rgba(255,255,255,.35); outline-offset: 2px; }
+.fab .ico { width: 17px; height: 17px; display: inline-flex; align-items: center; justify-content: center; color: #fff; }
 .fab .ico svg { width: 17px; height: 17px; display: block; }
-.fab .lbl { pointer-events: none; }
 
 .overlay {
   position: fixed; inset: 0; z-index: 10;
@@ -714,9 +785,8 @@ button { -webkit-tap-highlight-color: transparent; }
 `;
 
   var HTML = `
-<button class="fab" id="dq-fab" type="button" title="点击打开表情管理；按住可拖动位置">
+<button class="fab" id="dq-fab" type="button" title="表情管理" aria-label="表情管理">
   <span class="ico"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.2"/><path d="M8.2 14.2c.9 1.4 2.2 2.1 3.8 2.1s2.9-.7 3.8-2.1"/><circle cx="9" cy="9.6" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="9.6" r="1.15" fill="currentColor" stroke="none"/></svg></span>
-  <span class="lbl">表情管理</span>
 </button>
 
 <div class="overlay hidden" id="dq-overlay" role="dialog" aria-modal="true" aria-label="抖音表情包管理">
@@ -886,14 +956,12 @@ button { -webkit-tap-highlight-color: transparent; }
     els.dragHint = dragHintEl;
 
     els.fab.addEventListener('click', function () {
-      if (performance.now() < fabSuppressClickUntil) {
-        fabSuppressClickUntil = 0;
-        return;
-      }
       openManager();
     });
-    els.fab.addEventListener('pointerdown', onFabPointerDown);
-    window.addEventListener('resize', scheduleFabRelayout);
+    fabWinW = window.innerWidth;
+    fabWinH = window.innerHeight;
+    window.addEventListener('resize', onFabResize, { passive: true });
+    document.addEventListener('mousemove', onFabMouseMove, { capture: true, passive: true });
 
     els.close.addEventListener('click', closeManager);
     els.refresh.addEventListener('click', function () { loadItems(); });
@@ -968,8 +1036,6 @@ button { -webkit-tap-highlight-color: transparent; }
 
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('blur', onWindowBlur, false);
-
-    scheduleFabRelayout();
   }
 
   // ---------------------------------------------------------------------------
@@ -1080,120 +1146,35 @@ button { -webkit-tap-highlight-color: transparent; }
   }
 
   // ---------------------------------------------------------------------------
-  // Floating entry button: safe header position + draggable + persisted
+  // Floating entry button: below gear, fades in/out near bottom-right
   // ---------------------------------------------------------------------------
 
-  function loadFabPos() {
-    try {
-      var raw = localStorage.getItem(FAB_POS_KEY);
-      if (!raw) return null;
-      var p = JSON.parse(raw);
-      if (p && typeof p.left === 'number' && typeof p.top === 'number' && isFinite(p.left) && isFinite(p.top)) return p;
-    } catch (e) {}
-    return null;
-  }
-
-  function saveFabPos(left, top) {
-    try { localStorage.setItem(FAB_POS_KEY, JSON.stringify({ left: Math.round(left), top: Math.round(top) })); } catch (e) {}
-  }
-
-  function clampFabPos(left, top) {
-    var vw = window.innerWidth || document.documentElement.clientWidth || 1024;
-    var vh = window.innerHeight || document.documentElement.clientHeight || 768;
-    var fw = (els.fab && els.fab.offsetWidth) || 104;
-    var fh = (els.fab && els.fab.offsetHeight) || 34;
-    return {
-      left: Math.max(8, Math.min(vw - fw - 8, left)),
-      top: Math.max(8, Math.min(vh - fh - 8, top))
-    };
-  }
-
-  function findHeaderSearchBox() {
-    var inputs = document.querySelectorAll('input');
-    var best = null;
-    for (var i = 0; i < inputs.length; i++) {
-      var el = inputs[i];
-      var r = el.getBoundingClientRect();
-      if (r.width < 120 || r.height < 18 || r.top > 150 || r.bottom < 0 || r.left < 0) continue;
-      var ph = (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.className || '');
-      var score = /搜索|search/i.test(ph) ? 10 : 1;
-      if (!best || score > best.score) best = { x: r.left, y: r.top, w: r.width, h: r.height, score: score };
+  function showFabBtn(on) {
+    if (!els.fab) return;
+    if (on) {
+      if (fabBtnTimer) { clearTimeout(fabBtnTimer); fabBtnTimer = 0; }
+      if (!state.open) els.fab.classList.add('show');
+    } else if (!fabBtnTimer && !state.open) {
+      fabBtnTimer = setTimeout(function () {
+        fabBtnTimer = 0;
+        if (!fabLastInside && !state.open) els.fab.classList.remove('show');
+      }, 1200);
     }
-    return best;
   }
 
-  function applyFabPosition(forceDefault) {
-    if (!els.fab || !shadow) return;
-    var saved = forceDefault ? null : loadFabPos();
-    var fw = els.fab.offsetWidth || 104;
-    var fh = els.fab.offsetHeight || 34;
-    var left, top;
-    if (saved) {
-      left = saved.left;
-      top = saved.top;
-    } else {
-      left = 92;
-      top = 10;
-      var s = findHeaderSearchBox();
-      if (s) {
-        var leftOfSearch = s.x - 12 - fw;
-        if (leftOfSearch >= 88) {
-          left = leftOfSearch;
-          top = s.y + (s.h - fh) / 2;
-        } else {
-          left = s.x + s.w + 12;
-          top = s.y + (s.h - fh) / 2;
-        }
-      }
-    }
-    var p = clampFabPos(left, top);
-    els.fab.style.left = Math.round(p.left) + 'px';
-    els.fab.style.top = Math.round(p.top) + 'px';
+  function onFabResize() {
+    fabWinW = window.innerWidth;
+    fabWinH = window.innerHeight;
   }
 
-  function scheduleFabRelayout() {
-    clearTimeout(fabResizeTimer);
-    fabResizeTimer = setTimeout(function () { applyFabPosition(false); }, 120);
-  }
-
-  function onFabPointerDown(e) {
-    if (e.button !== 0) return;
-    var r = els.fab.getBoundingClientRect();
-    fabDrag = { id: e.pointerId, startX: e.clientX, startY: e.clientY, origLeft: r.left, origTop: r.top, moved: false };
-    try { els.fab.setPointerCapture(e.pointerId); } catch (err) {}
-    window.addEventListener('pointermove', onFabPointerMove, true);
-    window.addEventListener('pointerup', onFabPointerUp, true);
-    window.addEventListener('pointercancel', onFabPointerUp, true);
-  }
-
-  function onFabPointerMove(e) {
-    if (!fabDrag || e.pointerId !== fabDrag.id) return;
-    var dx = e.clientX - fabDrag.startX;
-    var dy = e.clientY - fabDrag.startY;
-    if (!fabDrag.moved && dx * dx + dy * dy < 25) return;
-    fabDrag.moved = true;
-    els.fab.classList.add('dragging');
-    var p = clampFabPos(fabDrag.origLeft + dx, fabDrag.origTop + dy);
-    els.fab.style.left = Math.round(p.left) + 'px';
-    els.fab.style.top = Math.round(p.top) + 'px';
-    if (e.cancelable) e.preventDefault();
-  }
-
-  function onFabPointerUp(e) {
-    if (!fabDrag || (e.pointerId !== undefined && e.pointerId !== fabDrag.id)) return;
-    var moved = fabDrag.moved;
-    window.removeEventListener('pointermove', onFabPointerMove, true);
-    window.removeEventListener('pointerup', onFabPointerUp, true);
-    window.removeEventListener('pointercancel', onFabPointerUp, true);
-    try { els.fab.releasePointerCapture(fabDrag.id); } catch (err) {}
-    els.fab.classList.remove('dragging');
-    fabDrag = null;
-    if (moved) {
-      var r = els.fab.getBoundingClientRect();
-      var p = clampFabPos(r.left, r.top);
-      saveFabPos(p.left, p.top);
-      fabSuppressClickUntil = performance.now() + 120;
-      if (e.cancelable) e.preventDefault();
+  function onFabMouseMove(e) {
+    var now = performance.now();
+    if (now - fabLastMoveTs < 50) return;
+    fabLastMoveTs = now;
+    var inside = e.clientX > fabWinW - FAB_ZONE_R && e.clientY > fabWinH - FAB_ZONE_B;
+    if (inside !== fabLastInside) {
+      fabLastInside = inside;
+      showFabBtn(inside);
     }
   }
 
@@ -1205,15 +1186,18 @@ button { -webkit-tap-highlight-color: transparent; }
     ensureUI();
     state.open = true;
     els.overlay.classList.remove('hidden');
+    if (fabBtnTimer) { clearTimeout(fabBtnTimer); fabBtnTimer = 0; }
+    els.fab.classList.remove('show');
     els.fab.classList.add('hidden');
     if (state.deleting || state.loading) {
       renderBody();
       updateSelectionUI();
-    } else if (!state.items.length || Date.now() - state.lastLoadedAt > 15000) {
+    } else if (!state.items.length) {
       loadItems();
     } else {
       renderBody({ resetScroll: false });
       updateSelectionUI();
+      if (Date.now() - state.lastLoadedAt > REFRESH_AFTER_MS) loadItems({ background: true });
     }
   }
 
@@ -1225,7 +1209,11 @@ button { -webkit-tap-highlight-color: transparent; }
     closeDialog();
     state.open = false;
     if (els.overlay) els.overlay.classList.add('hidden');
-    if (els.fab) els.fab.classList.remove('hidden');
+    if (els.fab) {
+      els.fab.classList.remove('hidden');
+      if (fabLastInside) els.fab.classList.add('show');
+      else els.fab.classList.remove('show');
+    }
   }
 
   function onKeyDown(e) {
@@ -1281,42 +1269,79 @@ button { -webkit-tap-highlight-color: transparent; }
     els.refresh.disabled = !!state.loading || !!state.deleting;
   }
 
-  async function loadItems() {
+  async function loadItems(opts) {
     ensureUI();
+    opts = opts || {};
     if (state.loading || state.deleting || state.downloading) return;
+    var background = !!opts.background && state.items.length > 0;
     state.loading = true;
     state.loadingCount = 0;
     state.loadError = '';
     state.lightboxId = null;
     closeLightbox();
     updateRefreshSpin();
-    renderBody({ resetScroll: true });
+    if (!background) {
+      state.items = [];
+      state.visible = [];
+      renderBody({ resetScroll: true });
+    }
     updateSelectionUI();
     try {
-      var list = await fetchAllStickers(function (count) {
-        state.loadingCount = count;
-        var sub = shadow.querySelector('#dq-load-sub');
-        if (sub) sub.textContent = '已读取 ' + count + ' 张…';
+      var partialShown = false;
+      var partialPending = false;
+      var partialTimer = 0;
+      var list = await fetchAllStickers(function (items) {
+        state.loadingCount = items.length;
+        if (background) return;
+        if (!partialShown && !partialPending && items.length && state.open) {
+          partialPending = true;
+          partialTimer = setTimeout(function () {
+            partialTimer = 0;
+            if (!partialPending) return;
+            partialPending = false;
+            if (!state.open || !state.loading) return;
+            partialShown = true;
+            state.items = items;
+            renderBody({ resetScroll: false });
+            updateSelectionUI();
+          }, 0);
+        } else {
+          var sub = shadow.querySelector('#dq-load-sub');
+          if (sub) sub.textContent = '已读取 ' + items.length + ' 张…';
+        }
       });
+      if (partialTimer) { clearTimeout(partialTimer); partialTimer = 0; }
+      partialPending = false;
       var alive = new Set(list.map(function (x) { return x.idStr; }));
       var nextSel = new Set();
       state.selected.forEach(function (id) { if (alive.has(id)) nextSel.add(id); });
       state.items = list;
       state.selected = nextSel;
+      state.loadingCount = list.length;
       state.loading = false;
       state.lastLoadedAt = Date.now();
       recomputeVisible();
       updateRefreshSpin();
-      renderBody({ resetScroll: true });
+      renderBody({ resetScroll: false });
       updateSelectionUI();
     } catch (err) {
+      if (partialTimer) { clearTimeout(partialTimer); partialTimer = 0; }
+      partialPending = false;
       state.loading = false;
-      state.loadError = (err && err.message) ? err.message : String(err);
-      state.lastLoadedAt = Date.now();
-      console.error('[DouyinEmojiManager] load failed:', state.loadError);
-      updateRefreshSpin();
-      renderBody({ resetScroll: true });
-      updateSelectionUI();
+      if (background) {
+        updateRefreshSpin();
+        updateSelectionUI();
+        var bgMsg = (err && err.message) ? err.message : String(err);
+        console.error('[DouyinEmojiManager] background refresh failed:', bgMsg);
+        toast('刷新失败：' + bgMsg, 'error', 3200);
+      } else {
+        state.loadError = (err && err.message) ? err.message : String(err);
+        state.lastLoadedAt = Date.now();
+        console.error('[DouyinEmojiManager] load failed:', state.loadError);
+        updateRefreshSpin();
+        renderBody({ resetScroll: true });
+        updateSelectionUI();
+      }
     }
   }
 
@@ -1333,7 +1358,7 @@ button { -webkit-tap-highlight-color: transparent; }
     clearMounted();
     els.canvas = null;
 
-    if (state.loading) {
+    if (state.loading && !state.items.length) {
       els.body.innerHTML = '';
       var wrap = document.createElement('div');
       wrap.className = 'state';
@@ -1727,6 +1752,7 @@ button { -webkit-tap-highlight-color: transparent; }
     var visible = state.visible.length;
     var sel = state.selected.size;
     var text = '共 ' + total + ' 张';
+    if (state.loading && total) text += ' · 读取中…';
     if (state.filter.trim()) text += ' · 显示 ' + visible + ' 张';
     text += ' · 已选 ' + sel + ' 张';
     els.stats.textContent = text;
@@ -3422,7 +3448,7 @@ button { -webkit-tap-highlight-color: transparent; }
     _fabInfo: function () {
       if (!els.fab) return null;
       var r = els.fab.getBoundingClientRect();
-      return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height), saved: loadFabPos() };
+      return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height), shown: els.fab.classList.contains('show') };
     },
     _debugLoadDemo: function () {
       var demo = [];
@@ -3452,8 +3478,6 @@ button { -webkit-tap-highlight-color: transparent; }
   // Boot: mount entry button once DOM is ready
   function boot() {
     ensureUI();
-    setTimeout(function () { applyFabPosition(false); }, 800);
-    setTimeout(function () { applyFabPosition(false); }, 2500);
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot, { once: true });

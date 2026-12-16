@@ -32,6 +32,8 @@ pub struct Prefs {
     pub save_dir: Option<String>,
     #[serde(rename = "parseApi", skip_serializing_if = "Option::is_none")]
     pub parse_api: Option<String>,
+    #[serde(rename = "skippedVersion", skip_serializing_if = "Option::is_none")]
+    pub skipped_version: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub disabled_scripts: Vec<String>,
 }
@@ -47,6 +49,7 @@ impl Default for Prefs {
             text: false,
             save_dir: None,
             parse_api: None,
+            skipped_version: None,
             disabled_scripts: DEFAULT_DISABLED_SCRIPTS
                 .iter()
                 .map(|s| s.to_string())

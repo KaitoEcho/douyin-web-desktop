@@ -265,6 +265,162 @@
       tools.appendChild(b2);
       panel.appendChild(tools);
     }
+
+    var upDivider = document.createElement('div');
+    upDivider.style.cssText = 'height:1px;background:rgba(255,255,255,.12);margin:10px 0 8px';
+    panel.appendChild(upDivider);
+    var upHead = document.createElement('div');
+    upHead.textContent = '版本更新';
+    upHead.style.cssText = 'font-size:12px;font-weight:600;margin-bottom:4px;opacity:.92';
+    panel.appendChild(upHead);
+    var upNote = document.createElement('div');
+    upNote.style.cssText = 'font-size:10px;opacity:.55;line-height:1.4;margin-bottom:5px';
+    if (window.__DY_UPDATE_ERROR) {
+      upNote.textContent = '上次更新失败：' + window.__DY_UPDATE_ERROR;
+      upNote.style.color = '#fe2c55';
+    } else {
+      upNote.textContent = '当前版本 v' + (window.__DY_APP_VERSION || '?');
+    }
+    panel.appendChild(upNote);
+    var upNotes = document.createElement('div');
+    upNotes.style.cssText = 'display:none;font-size:10px;opacity:.55;line-height:1.4;margin-bottom:5px;max-height:84px;overflow:auto;white-space:pre-wrap;word-break:break-word';
+    panel.appendChild(upNotes);
+    var upBtn = document.createElement('button');
+    upBtn.textContent = '检查更新';
+    upBtn.style.cssText = 'width:100%;padding:5px 0;border:none;border-radius:7px;cursor:pointer;font:12px system-ui;background:rgba(255,255,255,.12);color:#eee';
+    var upRepo = document.createElement('button');
+    upRepo.textContent = 'GitHub 项目仓库';
+    upRepo.style.cssText = 'display:block;width:100%;margin-top:5px;padding:4px 0;border:none;border-radius:7px;cursor:pointer;font:11px system-ui;background:rgba(255,255,255,.07);color:#bbb';
+    upRepo.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (typeof window.__dyOpenRepo !== 'function') {
+        setUpNote('当前环境不支持打开系统浏览器', '#fe2c55');
+        return;
+      }
+      window.__dyOpenRepo().then(function (res) {
+        if (!res || !res.ok) setUpNote('打开浏览器失败：' + ((res && res.error) || '未知错误'), '#fe2c55');
+      }).catch(function (e) {
+        setUpNote('打开浏览器失败：' + ((e && e.message) || '未知错误'), '#fe2c55');
+      });
+    });
+    var upSkip = document.createElement('button');
+    upSkip.textContent = '跳过此版本';
+    upSkip.style.cssText = 'display:none;width:100%;margin-top:5px;padding:4px 0;border:none;border-radius:7px;cursor:pointer;font:11px system-ui;background:rgba(255,255,255,.07);color:#bbb';
+    var upMode = 'check';
+    var upBusy = false;
+    var upLatest = '';
+    function setUpNote(txt, color) {
+      upNote.textContent = txt;
+      upNote.style.color = color || '';
+    }
+    function setNotes(txt) {
+      var t = String(txt || '').trim();
+      if (!t) { upNotes.style.display = 'none'; upNotes.textContent = ''; return; }
+      upNotes.style.display = 'block';
+      upNotes.textContent = t.length > 600 ? t.slice(0, 600) + '…' : t;
+    }
+    upSkip.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!upLatest || typeof window.__dySetPrefs !== 'function') return;
+      var base = Object.assign({}, window.__DY_PREFS || {});
+      base.skippedVersion = upLatest;
+      window.__dySetPrefs(JSON.stringify(base)).then(function (ok) {
+        if (ok === false) { setUpNote('保存跳过版本失败', '#fe2c55'); return; }
+        window.__DY_PREFS = base;
+        upMode = 'check';
+        upLatest = '';
+        upBtn.textContent = '检查更新';
+        upSkip.style.display = 'none';
+        setNotes('');
+        setUpNote('已跳过 v' + base.skippedVersion);
+      }).catch(function (e) {
+        setUpNote('保存跳过版本失败：' + ((e && e.message) || '未知错误'), '#fe2c55');
+      });
+    });
+    upBtn.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (upBusy) return;
+      if (upMode === 'update') {
+        if (typeof window.__dyStartUpdate !== 'function') { setUpNote('当前环境不支持自动更新', '#fe2c55'); return; }
+        upBusy = true;
+        upBtn.disabled = true;
+        upBtn.textContent = '正在下载并校验…';
+        setUpNote('下载更新包并校验 SHA256，完成后会自动替换并重启…');
+        window.__dyStartUpdate().then(function (res) {
+          if (!res || !res.ok) {
+            upBusy = false;
+            upBtn.disabled = false;
+            upBtn.textContent = '重试更新';
+            setUpNote('更新失败：' + ((res && res.error) || '未知错误'), '#fe2c55');
+            return;
+          }
+          upBtn.textContent = '正在替换并重启…';
+          setUpNote('校验通过，正在替换并重启程序…', '#7bd88f');
+        }).catch(function (e) {
+          upBusy = false;
+          upBtn.disabled = false;
+          upBtn.textContent = '重试更新';
+          setUpNote('更新失败：' + ((e && e.message) || '未知错误'), '#fe2c55');
+        });
+        return;
+      }
+      if (typeof window.__dyCheckUpdate !== 'function') { setUpNote('当前环境不支持检查更新', '#fe2c55'); return; }
+      upBusy = true;
+      upBtn.disabled = true;
+      upBtn.textContent = '检查中…';
+      setUpNote('正在检查 GitHub 最新版本…');
+      upSkip.style.display = 'none';
+      setNotes('');
+      window.__dyCheckUpdate().then(function (res) {
+        upBusy = false;
+        upBtn.disabled = false;
+        if (!res || !res.ok) {
+          upBtn.textContent = '检查更新';
+          setUpNote('检查失败：' + ((res && res.error) || '网络错误'), '#fe2c55');
+          return;
+        }
+        if (res.skipped) {
+          upMode = 'update';
+          upLatest = res.latest || '';
+          upBtn.textContent = '仍要更新到 v' + res.latest;
+          setUpNote('已跳过 v' + res.latest + '（当前 v' + res.current + '）');
+          setNotes(res.notes);
+          upSkip.style.display = 'none';
+          return;
+        }
+        if (!res.hasUpdate) {
+          upBtn.textContent = '检查更新';
+          setUpNote('已是最新版本 v' + (res.current || window.__DY_APP_VERSION || '?'));
+          return;
+        }
+        upMode = 'update';
+        upLatest = res.latest || '';
+        upBtn.textContent = '立即更新到 v' + res.latest;
+        setUpNote('发现新版本 v' + res.latest + '（当前 v' + res.current + '）' + (res.signed === false ? ' · 未签名' : ''), '#7bd88f');
+        setNotes(res.notes);
+        upSkip.style.display = res.signed === false ? 'none' : 'block';
+      }).catch(function (e) {
+        upBusy = false;
+        upBtn.disabled = false;
+        upBtn.textContent = '检查更新';
+        setUpNote('检查失败：' + ((e && e.message) || '网络错误'), '#fe2c55');
+      });
+    });
+    panel.appendChild(upBtn);
+    panel.appendChild(upRepo);
+    panel.appendChild(upSkip);
+    var pendingUp = window.__DY_PENDING_UPDATE;
+    if (pendingUp && pendingUp.latest && !(window.__DY_PREFS && window.__DY_PREFS.skippedVersion === pendingUp.latest)) {
+      upMode = 'update';
+      upLatest = pendingUp.latest;
+      upBtn.textContent = '立即更新到 v' + pendingUp.latest;
+      setUpNote('发现新版本 v' + pendingUp.latest + (pendingUp.prefetched ? '（已在后台下载完成）' : '') + '，当前 v' + (window.__DY_APP_VERSION || '?'), '#7bd88f');
+      setNotes(pendingUp.notes);
+      upSkip.style.display = pendingUp.signed === false ? 'none' : 'block';
+    }
   }
 
   function ensureButton() {

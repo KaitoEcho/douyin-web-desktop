@@ -2,7 +2,7 @@
 
 ## 本项目自有代码
 
-`src-launcher/`（Rust 启动器）、`app/userscripts/00-gm-shim.js`、`app/userscripts/05-background-manager.js`、`app/userscripts/16-save-video.js`、`app/userscripts/17-glass-nav.js`、`app/userscripts/18-hide-assistant.js`、`app/userscripts/20-layout-lab.js`、`app/userscripts/21-emoji-manager.js`、`scripts/build-portable.ps1`、`DISCLAIMER.md`、文档与构建脚本。
+`src-launcher/`（Rust 启动器）、`app/userscripts/00-gm-shim.js`、`app/userscripts/05-background-manager.js`、`app/userscripts/16-save-video.js`、`app/userscripts/17-glass-nav.js`、`app/userscripts/18-hide-assistant.js`、`app/userscripts/20-layout-lab.js`、`app/userscripts/21-emoji-manager.js`、`scripts/build-portable.ps1`、`scripts/sign-release.mjs`、`DISCLAIMER.md`、文档与构建脚本。
 
 Copyright (c) 2026 YG。以上自有代码按根目录 `LICENSE`（MIT License）授权，各源文件头部带 `SPDX-License-Identifier: MIT` 标记。MIT 许可仅覆盖上述自有代码，不覆盖下列第三方组件。
 
@@ -52,6 +52,10 @@ Copyright (c) 2026 YG。以上自有代码按根目录 `LICENSE`（MIT License�
 | serde、serde_json | MIT OR Apache-2.0 | 偏好与消息序列化 |
 | ureq | MIT OR Apache-2.0 | 下载与 GM 跨域请求 |
 | base64 | MIT OR Apache-2.0 | 二进制响应编码 |
+| zip | MIT | 解压更新包（仅更新功能使用） |
+| sha2 | MIT OR Apache-2.0 | 校验更新包 SHA256 |
+| hex | MIT OR Apache-2.0 | SHA256 十六进制编码 |
+| ed25519-dalek | BSD-3-Clause | 校验更新包 Ed25519 签名 |
 | winresource | MIT | 仅编译期，嵌入图标与版本信息 |
 
-`Cargo.lock` 共 105 个包（含编译期与平台专用包）。其中 95 个已按本机 cargo registry 的 `Cargo.toml` 核对许可证，全部为宽松许可（MIT、Apache-2.0、ISC、BSD-3-Clause、0BSD、Zlib、Unlicense、CDLA-Permissive-2.0、Unicode-3.0），不含 GPL 类 Copyleft。其余 10 项是本项目自身与 9 个本机缓存中未包含的平台专用包，如需完整清单请按 `Cargo.lock` 逐个核对。
+`Cargo.lock` 共 151 个包（含编译期、平台专用包以及 v2.2.6 新增的 `zip`、`sha2`、`hex`、`ed25519-dalek` 及其传递依赖）。已核对的直接依赖均为宽松许可（MIT、Apache-2.0、ISC、BSD-3-Clause、0BSD、Zlib、Unlicense、CDLA-Permissive-2.0、Unicode-3.0），不含 GPL 类 Copyleft；完整传递依赖清单与许可证以 `Cargo.lock` 及各 crate 的 `Cargo.toml` 为准。

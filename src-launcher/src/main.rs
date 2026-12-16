@@ -4,6 +4,7 @@
 
 mod downloader;
 mod prefs;
+mod updater;
 
 use base64::Engine;
 use serde::Deserialize;
@@ -231,6 +232,23 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
     let prefs_json = serde_json::to_string(prefs).unwrap_or_else(|_| "{}".to_string());
     let save_dir_json = serde_json::to_string(&prefs::resolve_save_dir(prefs))
         .unwrap_or_else(|_| "\"\"".to_string());
+    let update_error = fs::read_to_string(data_dir.join("update-error.txt")).unwrap_or_default();
+    let _ = fs::remove_file(data_dir.join("update-error.txt"));
+    let update_error_json =
+        serde_json::to_string(&update_error).unwrap_or_else(|_| "\"\"".to_string());
+    let pending_update_json = fs::read_to_string(data_dir.join("update-check.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(|v| {
+            v.get("hasUpdate").and_then(|x| x.as_bool()) == Some(true)
+                && v.get("latest")
+                    .and_then(|x| x.as_str())
+                    .map(updater::is_release_newer)
+                    .unwrap_or(false)
+                && v.get("latest").and_then(|x| x.as_str()) != prefs.skipped_version.as_deref()
+        })
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "null".to_string());
 
     let bridge = r#"
 (function(){
@@ -268,6 +286,9 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
   window.__dyPickDir = function() { return rpc('pickDir', null); };
   window.__dySetDir = function(d) { return rpc('setDir', d); };
   window.__dyHttp = function(o) { return rpc('http', o); };
+  window.__dyCheckUpdate = function() { return rpc('checkUpdate', null); };
+  window.__dyStartUpdate = function() { return rpc('startUpdate', null); };
+  window.__dyOpenRepo = function() { return rpc('openRepo', null); };
   var errCount = 0;
   var origErr = console.error, origLog = console.log;
   function sendLog(msg) {
@@ -381,6 +402,14 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
     out.push_str(&prefs_json);
     out.push_str(";\nwindow.__DVD_SAVE_DIR = ");
     out.push_str(&save_dir_json);
+    out.push_str(";\nwindow.__DY_APP_VERSION = ");
+    out.push_str(
+        &serde_json::to_string(env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| "\"\"".to_string()),
+    );
+    out.push_str(";\nwindow.__DY_UPDATE_ERROR = ");
+    out.push_str(&update_error_json);
+    out.push_str(";\nwindow.__DY_PENDING_UPDATE = ");
+    out.push_str(&pending_update_json);
     out.push_str(";\n");
     out.push_str(bridge);
     out.push('\n');
@@ -446,6 +475,9 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
                 let mut guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
                 if next.save_dir.is_none() {
                     next.save_dir = guard.save_dir.clone();
+                }
+                if next.skipped_version.is_none() {
+                    next.skipped_version = guard.skipped_version.clone();
                 }
                 *guard = next.clone();
                 let res = prefs::write_prefs(&state.data_dir, &next).is_ok();
@@ -534,6 +566,89 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
                 ),
             });
         }
+        "checkUpdate" => {
+            let hwnd_raw = state.hwnd.0 as usize;
+            let data_dir = state.data_dir.clone();
+            let skipped = state
+                .prefs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .skipped_version
+                .clone();
+            std::thread::spawn(move || {
+                let mut res = updater::check_update();
+                if let (Some(skip), Some(obj)) = (skipped.as_deref(), res.as_object_mut()) {
+                    if obj.get("hasUpdate").and_then(|v| v.as_bool()).unwrap_or(false)
+                        && obj.get("latest").and_then(|v| v.as_str()) == Some(skip)
+                    {
+                        obj.insert("hasUpdate".into(), json!(false));
+                        obj.insert("skipped".into(), json!(true));
+                    }
+                }
+                let latest = res
+                    .get("latest")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("?");
+                let err = res.get("error").and_then(|v| v.as_str()).unwrap_or("");
+                prefs::log_line(
+                    &data_dir,
+                    &format!("[update] check ok={} latest={latest} err={err}", res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)),
+                );
+                post_json_to_ui(
+                    hwnd_raw,
+                    json!({ "type": "rpc", "id": rpc_id, "ok": true, "result": res }),
+                );
+            });
+        }
+        "openRepo" => {
+            let url = HSTRING::from("https://github.com/KaitoEcho/douyin-web-desktop");
+            let r = unsafe {
+                ShellExecuteW(None, w!("open"), &url, None, None, SW_SHOWNORMAL)
+            };
+            let ok = (r.0 as isize) > 32;
+            let res = if ok {
+                json!({ "ok": true })
+            } else {
+                json!({ "ok": false, "error": "无法打开系统浏览器" })
+            };
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                send_rpc_reply(wv, rpc_id, true, res);
+            }
+        }
+        "startUpdate" => {
+            let hwnd_raw = state.hwnd.0 as usize;
+            let data_dir = state.data_dir.clone();
+            std::thread::spawn(move || {
+                let out = match updater::prepare_update(&data_dir) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        prefs::log_line(&data_dir, &format!("[update] prepare failed: {e}"));
+                        json!({ "ok": false, "error": e })
+                    }
+                };
+                let ok = out.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                if ok {
+                    prefs::log_line(
+                        &data_dir,
+                        &format!(
+                            "[update] prepared version={}",
+                            out.get("version").and_then(|v| v.as_str()).unwrap_or("?")
+                        ),
+                    );
+                }
+                post_json_to_ui(
+                    hwnd_raw,
+                    json!({ "type": "rpc", "id": rpc_id, "ok": true, "result": out }),
+                );
+                if ok {
+                    std::thread::sleep(Duration::from_millis(800));
+                    let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+                    unsafe {
+                        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                }
+            });
+        }
         _ => {}
     }
 }
@@ -580,6 +695,11 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                         return Ok(());
                     };
                     trace(&state_ctrl.data_dir, "controller ready");
+                    if let Ok(exe) = std::env::current_exe() {
+                        if let Some(install_dir) = exe.parent() {
+                            updater::confirm_boot(install_dir, &state_ctrl.data_dir);
+                        }
+                    }
 
                     unsafe {
                         if let Ok(c2) = ctrl.cast::<ICoreWebView2Controller2>() {
@@ -861,6 +981,13 @@ fn focus_existing_instance() -> bool {
 }
 
 fn main() {
+    let cli_args: Vec<String> = std::env::args().collect();
+    if cli_args.get(1).map(|s| s.as_str()) == Some("--apply-update") {
+        std::process::exit(updater::run_apply_update(&cli_args[1..]));
+    }
+    if cli_args.get(1).map(|s| s.as_str()) == Some("--rollback-update") {
+        std::process::exit(updater::run_rollback_update(&cli_args[1..]));
+    }
     TRACE_T0.get_or_init(Instant::now);
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -871,11 +998,23 @@ fn main() {
         return;
     }
 
+    let install_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let startup_data_dir = prefs::resolve_data_dir();
+    updater::cleanup_stale_temp();
+    if let updater::Recovery::Exit =
+        updater::recover_on_startup(&install_dir, &startup_data_dir)
+    {
+        return;
+    }
+
     let app_dir = prefs::resolve_app_dir();
     let data_dir = prefs::resolve_data_dir();
     let profile_dir = prefs::resolve_profile_dir(&data_dir);
     let initial_prefs = prefs::read_prefs(&data_dir);
-    prefs::log_line(&data_dir, "boot v2.2.5 (WebView2 + verbatim userscripts)");
+    prefs::log_line(&data_dir, "boot v2.2.6 (WebView2 + verbatim userscripts)");
     trace(&data_dir, "main start: dirs+prefs ready");
 
     // Build the document-start bundle off the UI thread while WebView2 boots.
@@ -942,6 +1081,10 @@ fn main() {
         let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
         trace(&data_dir, "window created+shown; calling setup_webview");
         setup_webview(state, app_dir, profile_dir);
+        {
+            let bg_dir = data_dir.clone();
+            std::thread::spawn(move || updater::background_check_and_prefetch(&bg_dir));
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

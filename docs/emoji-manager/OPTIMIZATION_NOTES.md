@@ -237,3 +237,13 @@
 ### 8.6 第三方许可
 
 - gifenc v1.0.3，MIT License，Copyright (c) 2017 Matt DesLauriers，https://github.com/mattdesl/gifenc ；已嵌入 `douyin-emoji-manager.user.js` 与 `21-emoji-manager.js`，源码头部保留归属与许可注释，并登记在 `douyin-web-desktop/docs/THIRD_PARTY_DEPENDENCIES.md`。
+
+## 6. 列表读取优化（v2.2.1，2026-12-16 实测）
+
+- 参数探测：`custom_page_size` 传 20/50/100/200 均返回固定 79 条（`next_cursor=79`、`total_counts=474`），该参数被服务端忽略；GitHub 项目 ZhangYukwiver/DouyinDataReview 使用的是 `custom_limit`，实测 `custom_limit` 传 50/100/200 分别返回 50/100/200 条，传 500 封顶返回 200 条。
+- 顺序拉取：`custom_limit=200` 分 3 页（游标 0/200/400，页大小 248/242/221ms，合计 474 条，第 3 页 `is_completed=true`）；此前 79 条/页顺序 6 页含人为间隔 1573ms。
+- 并发验证：游标 0/200/400 三页并发实测 258ms，返回条目与顺序拉取逐条一致（474 个唯一 ID）；越界游标 474/600 返回 `code=0, count=0, is_completed=true`，不会报错。
+- 实现：改用 `custom_limit=200`；先请求首页并确认步长，再按 `total_counts` 与固定步长推导剩余页游标，最多 4 页并发预取；缺少 `total_counts` 或游标步长异常时自动回退顺序拉取，单页失败仍按原有错误处理。
+- 渐进渲染：首页到达后经定时器延后一帧再渲染（同批内全量完成则取消，只做一次最终渲染）；加载中允许浏览/滚动，删除/全选/下载仍禁用；全量完成后保持滚动位置。
+- 应用内实测（`custom_limit=200`）：首屏 200 张 238ms，全量 474 张 465ms，缓存重开 4ms；改前为 79 张 208ms / 全量 586ms。
+- 缓存：列表仅保存在页面内存；15 秒内重开直接显示，超时先显示缓存再后台静默刷新，刷新失败保留旧列表。

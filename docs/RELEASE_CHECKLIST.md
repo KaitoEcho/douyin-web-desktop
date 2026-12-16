@@ -13,6 +13,8 @@
 - [ ] `node --check` 校验全部自有用户脚本；`cargo check` / `cargo build --release` 通过。
 - [ ] `build-portable.ps1` 重新生成 `releases/PACKAGE_SHA256.txt`，清单哈希与便携包内文件逐项一致。
 - [ ] `releases/PACKAGE_SHA256.txt` 与便携包一起提交/发布，Release 附校验值。
+- [ ] 确认 GitHub Release 资产的 `digest`（sha256）已生成且与 `PACKAGE_SHA256.txt` 中 `Douyin-Web-Desktop-Portable.zip` 一行一致。
+- [ ] 打包时设置 `DWD_SIGNING_KEY=<离线私钥路径>`（或手动运行 `node scripts/sign-release.mjs dist/Douyin-Web-Desktop-Portable.zip`），确认生成 `Douyin-Web-Desktop-Portable.zip.sig` 并把 zip 与 `.sig` 一起上传 Release；缺少 `.sig` 时客户端会拒绝自动更新。私钥不得进入仓库、构建产物或 Release。
 - [ ] 未把个人登录态/配置打进包（确认包内无 `data/`、`download-preferences.json`、`launcher.log`）。
 - [ ] 发布说明包含非官方声明、风险提示与已知限制。
 
