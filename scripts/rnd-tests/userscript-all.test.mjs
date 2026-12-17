@@ -2,3 +2,4 @@
 // Convenience entrypoint: node --test scripts/rnd-tests/userscript-all.test.mjs
 import './userscript.test.mjs';
 import './userscript-visibility.test.mjs';
+import './userscript-resolution.test.mjs';

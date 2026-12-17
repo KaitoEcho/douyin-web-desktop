@@ -3367,10 +3367,12 @@
       this.notificationManager = notificationManager;
       this.statsTracker = statsTracker;
       this.resolutionSkipped = false;
+      this.resolutionAttempted = false;
       this.officialContentHandled = false;
     }
     reset() {
       this.resolutionSkipped = false;
+      this.resolutionAttempted = false;
       this.officialContentHandled = false;
     }
     checkOfficialContent(container) {
@@ -3464,51 +3466,77 @@
       }
       return false;
     }
+    isResolutionLocked(element, text) {
+      return Boolean(element.disabled) || element.getAttribute("aria-disabled") === "true" || text.includes("\u767B\u5F55");
+    }
     checkResolution(container) {
-      if (!this.config.isEnabled("autoHighRes") && !this.config.isEnabled("onlyResolution"))
+      const onlyResolution = this.config.isEnabled("onlyResolution");
+      if (!onlyResolution && !this.config.isEnabled("autoHighRes"))
+        return false;
+      // One automatic attempt per video: after success, a login-gated refusal, or a
+      // click that did not stick, later 300ms ticks return in O(1) without scanning.
+      if (this.resolutionAttempted)
         return false;
       const priorityOrder = ["4K", "2K", "1080P", "720P", "540P", "\u667A\u80FD"];
-      const options = Array.from(container.querySelectorAll(SELECTORS.resolutionOptions)).map((el) => {
-        const text = el.textContent.trim().toUpperCase();
-        return {
-          element: el,
-          text,
-          priority: priorityOrder.findIndex((p) => text.includes(p))
-        };
-      }).filter((opt) => opt.priority !== -1).sort((a, b) => a.priority - b.priority);
-      if (this.config.isEnabled("onlyResolution")) {
-        const targetResolution = this.config.get("onlyResolution").resolution.toUpperCase();
-        const hasTarget = options.some((opt) => opt.text.includes(targetResolution));
-        if (!hasTarget) {
+      const targetResolution = onlyResolution ? this.config.get("onlyResolution").resolution.toUpperCase() : "";
+      let best = null;
+      let target = null;
+      let sawOption = false;
+      for (const element of container.querySelectorAll(SELECTORS.resolutionOptions)) {
+        const text = element.textContent.trim().toUpperCase();
+        if (onlyResolution) {
+          if (!text.includes(targetResolution))
+            continue;
+          sawOption = true;
+          if (!this.isResolutionLocked(element, text)) {
+            target = { element };
+            break;
+          }
+          continue;
+        }
+        const priority = priorityOrder.findIndex((p) => text.includes(p));
+        if (priority === -1)
+          continue;
+        sawOption = true;
+        if (!this.isResolutionLocked(element, text) && (!best || priority < best.priority)) {
+          best = { element, priority, text };
+        }
+      }
+      if (onlyResolution) {
+        if (!target) {
           if (!this.resolutionSkipped) {
             this.videoController.skip(`\u{1F4FA} \u5206\u8FA8\u7387\u7B5B\u9009\uFF1A\u975E ${targetResolution} \u5206\u8FA8\u7387`);
             this.resolutionSkipped = true;
           }
+          this.resolutionAttempted = true;
           return true;
         }
-        const targetOption = options.find((opt) => opt.text.includes(targetResolution));
-        if (targetOption && !targetOption.element.classList.contains("selected")) {
-          targetOption.element.click();
-          this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u5207\u6362\u81F3 ${targetResolution}`);
-          return true;
+        if (target.element.classList.contains("selected")) {
+          this.resolutionAttempted = true;
+          return false;
         }
+        this.resolutionAttempted = true;
+        target.element.click();
+        this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: \u6B63\u5728\u5207\u6362\u81F3 ${targetResolution}`);
+        return true;
+      }
+      if (!best) {
+        if (sawOption)
+          this.resolutionAttempted = true;
         return false;
       }
-      if (this.config.isEnabled("autoHighRes")) {
-        if (options.length > 0 && !options[0].element.classList.contains("selected")) {
-          const bestOption = options[0];
-          bestOption.element.click();
-          const resolutionText = bestOption.element.textContent.trim();
-          this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u5207\u6362\u81F3\u6700\u9AD8\u6863 ${resolutionText}`);
-          if (bestOption.text.includes("4K")) {
-            this.config.setEnabled("autoHighRes", false);
-            UIManager.updateToggleButtons("auto-high-resolution-button", false);
-            this.notificationManager.showMessage("\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u9501\u5B9A4K\uFF0C\u81EA\u52A8\u5207\u6362\u5DF2\u5173\u95ED");
-          }
-          return true;
-        }
+      this.resolutionAttempted = true;
+      if (best.element.classList.contains("selected"))
+        return false;
+      best.element.click();
+      const resolutionText = best.element.textContent.trim();
+      this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: \u6B63\u5728\u5207\u6362\u81F3\u6700\u9AD8\u6863 ${resolutionText}`);
+      if (best.text.includes("4K")) {
+        this.config.setEnabled("autoHighRes", false);
+        UIManager.updateToggleButtons("auto-high-resolution-button", false);
+        this.notificationManager.showMessage("\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u8BF7\u6C42 4K\uFF0C\u81EA\u52A8\u5207\u6362\u5DF2\u5173\u95ED");
       }
-      return false;
+      return true;
     }
   };
 
@@ -4797,6 +4825,9 @@
       patch[key] = state;
       enhancer.config.saveDefaultEnabledState(key, !!enabled);
       enhancer.config.applyButtonStatesToCurrentSession(patch);
+      if ((key === "autoHighRes" || key === "onlyResolution") && enabled && enhancer.strategies) {
+        enhancer.strategies.resolutionAttempted = false;
+      }
       if (key === "speedMode") {
         document.dispatchEvent(new CustomEvent("douyin-speed-mode-updated"));
       }

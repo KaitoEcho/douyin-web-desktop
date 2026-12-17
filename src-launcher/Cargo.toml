@@ -1,6 +1,6 @@
 [package]
 name = "douyin-launch"
-version = "2.2.8-test.3"
+version = "2.2.8-test.4"
 edition = "2021"
 
 [dependencies]
