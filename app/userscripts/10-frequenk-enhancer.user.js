@@ -4194,7 +4194,7 @@
       if (Array.from(document.querySelectorAll(SELECTORS.liveCard)).some((el) => isElementSubstantiallyInViewport(el))) {
         const elementsWithText = Array.from(document.querySelectorAll("div,span")).filter((el) => el.textContent.includes("\u8FDB\u5165\u76F4\u64AD\u95F4"));
         const innermostElements = elementsWithText.filter((el) => {
-          return !elementsWithText.some((otherEl) => otherEl !== el && otherEl.contains(el));
+          return !elementsWithText.some((otherEl) => el !== otherEl && el.contains(otherEl));
         });
         const liveContainers = innermostElements.filter((el) => isElementInViewport(el)).map((el) => el.closest(SELECTORS.liveCard)).filter((el) => el && isElementSubstantiallyInViewport(el));
         liveContainer = getBestVisibleElement(liveContainers);

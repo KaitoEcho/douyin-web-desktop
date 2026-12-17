@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createLiveSkipEnv, loadUserscript } from './userscript-harness.mjs';
+import { createLiveSkipEnv, loadUserscript, makeElement } from './userscript-harness.mjs';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, '..', '..');
@@ -118,4 +118,26 @@ test('performance gate: ordinary video without a substantially visible live card
   assert.ok(selectors.includes("[data-e2e='feed-live']"), 'cheap live-card gate is queried');
   assert.equal(selectors.includes('div,span'), false, 'full-page text scan is not executed');
   assert.equal(env.skipLiveCalls.length, 0);
+});
+
+test('DOM ancestry: nested wrappers that also contain the live call-to-action must not hide its innermost span', () => {
+  const env = createLiveSkipEnv(U, { mode: 'click' });
+  const { obj, liveSpan, liveCard, skipLiveCalls } = env;
+  // Real Douyin DOM: the visible span is nested inside several div wrappers
+  // whose textContent also includes "进入直播间". Keep only the innermost match.
+  const outer = makeElement({ text: '推荐 直播中 进入直播间 主播', visible: true });
+  const middle = makeElement({ text: '点击或按 进入直播间', visible: true });
+  outer.contains = (el) => el === outer || el === middle || el === liveSpan;
+  middle.contains = (el) => el === middle || el === liveSpan;
+  liveSpan.contains = (el) => el === liveSpan;
+  const originalQuery = env.document.querySelectorAll;
+  env.document.querySelectorAll = (selector) => {
+    if (selector === 'div,span') return [outer, middle, liveSpan];
+    return originalQuery(selector);
+  };
+
+  obj.mainLoop();
+  assert.equal(obj.currentLiveContainer, liveCard, 'visible innermost span must resolve to its feed-live card');
+  assert.equal(obj.lastVideoUrl, '直播');
+  assert.equal(skipLiveCalls.length, 1, 'settled live card behind nested wrappers must trigger one skip');
 });

@@ -7,7 +7,7 @@
 |---|---|---|
 | 05-background-manager.js | 最小化/隐藏时暂停正在播放的视频；恢复后等待用户手动继续 | 自有 |
 | 00-gm-shim.js | GM_* 兼容层 + 右下角齿轮「功能开关」面板 | 自有 |
-| 10-frequenk-enhancer.user.js | 网页抖音体验增强：Frequenk 上游 6.3 的桌面修改版（含 6.2 的购物标签／关键字列表更新与 6.3 的 AI 喜好多提供商、BASALT／自定义视觉模型、连接测试；桌面端隐藏工具栏并暴露齿轮控制接口；保留 v2.2.7 连续跳直播修补，v2.2.8-test 隔离 R&D 加固广告直播独立跳过、普通直播识别及自动最高清确认／降级，待验收） | GPL-3.0 |
+| 10-frequenk-enhancer.user.js | 网页抖音体验增强：Frequenk 上游 6.3 的桌面修改版（含 6.2 的购物标签／关键字列表更新与 6.3 的 AI 喜好多提供商、BASALT／自定义视觉模型、连接测试；桌面端隐藏工具栏并暴露齿轮控制接口；保留 v2.2.7 连续跳直播修补，v2.2.8 加入直播实质可见门槛、嵌套 DOM 筛选修正及未登录画质重复尝试修复） | GPL-3.0 |
 | 11-akface-fullscreen.user.js | 全屏优化 1.2.10（修改版：移除问题反馈菜单） | GPL-3.0 |
 | 16-save-video.js | 下载按钮与面板 | 自有 |
 | 17-glass-nav.js | 左侧导航隐藏 4 项 | 自有 |
@@ -18,4 +18,4 @@
 **未包含**：12-douyinplus、13-smartfeed —— 文件头无许可证声明，请按 docs/THIRD_PARTY_DEPENDENCIES.md 自行获取。v2.2.1 起移除了未被引用的历史 `00-vue.min.js`（实为 Vue 2.7.16），v2.2.4 起移除了视频嗅探脚本 `15-akface-download.user.js`。
 停用脚本：增强类脚本（10/17/18/21）在右下角齿轮「功能开关」中勾选并重启生效；也可以把后缀改成 `.disabled`。
 
-10 号脚本保留原作者 Frequenk、GPL-3.0 声明、上游来源与修改说明；当前基线为上游 6.3，修改后的完整对应源码即本目录文件，不是 6.1 或上游原版。`v2.2.8-test` 是未发布隔离测试候选，项目自有代码仍按 MIT 授权；完整改动与许可边界见根目录 `LICENSES.md`、`docs/THIRD_PARTY_DEPENDENCIES.md` 与 `docs/RND_v2.2.8-test.md`。
+10 号脚本保留原作者 Frequenk、GPL-3.0 声明、上游来源与修改说明；当前基线为上游 6.3，修改后的完整对应源码即本目录文件，不是 6.1 或上游原版。v2.2.8 为正式版，项目自有代码仍按 MIT 授权；完整改动与许可边界见根目录 `LICENSES.md`、`docs/THIRD_PARTY_DEPENDENCIES.md` 与 `docs/RND_v2.2.8-test.md`。
