@@ -1063,7 +1063,7 @@
       return Number.isFinite(value) ? Math.min(Math.max(value, 1), 3600) : 10;
     }
     loadAiContent() {
-      return settingsStorage.getItem("douyin_ai_content") || "\u9732\u8138\u7684\u7F8E\u5973";
+      return settingsStorage.getItem("douyin_ai_content") || "";
     }
     loadAiProviders() {
       const saved = settingsStorage.getItem("douyin_ai_providers");
