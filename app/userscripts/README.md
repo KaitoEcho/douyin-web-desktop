@@ -1,21 +1,19 @@
+# 页面注入脚本
 
-# userscripts 目录
+`src-launcher` 会读取本目录的 `.js`，按文件名顺序拼进启动注入包；`00-*` 是 document-start 早批。脚本里的原生桥和偏好见 [交接手册](../../docs/HANDOVER.md)。
 
-只有 `.js` 会被加载，按文件名排序；`00-*` 恒为早批（document-start）。
-
-| 文件 | 作用 | 许可 |
+| 文件 | 做什么 | 许可 |
 |---|---|---|
-| 05-background-manager.js | 最小化/隐藏时暂停正在播放的视频；恢复后等待用户手动继续 | 自有 |
-| 00-gm-shim.js | GM_* 兼容层 + 右下角齿轮「功能开关」面板 | 自有 |
-| 10-frequenk-enhancer.user.js | 网页抖音体验增强：Frequenk 上游 6.3 的桌面修改版（含 6.2 的购物标签／关键字列表更新与 6.3 的 AI 喜好多提供商、BASALT／自定义视觉模型、连接测试；桌面端隐藏工具栏并暴露齿轮控制接口；保留 v2.2.7 连续跳直播修补，v2.2.8 加入直播实质可见门槛、嵌套 DOM 筛选修正及未登录画质重复尝试修复） | GPL-3.0 |
-| 11-akface-fullscreen.user.js | 全屏优化 1.2.10（修改版：移除问题反馈菜单） | GPL-3.0 |
-| 16-save-video.js | 下载按钮与面板 | 自有 |
-| 17-glass-nav.js | 左侧导航隐藏 4 项 | 自有 |
-| 18-hide-assistant.js | 隐藏智能助手悬浮球 | 自有 |
-| 20-layout-lab.js | 布局实验（默认关闭） | 自有 |
-| 21-emoji-manager.js | 抖音收藏表情包批量管理 v2.2.2（正式内置；v2.2.1 并发预取 + 首屏渐进渲染 + 缓存；v2.2.2 入口移至右下角齿轮下方并渐入渐出）：虚拟网格流畅滚动、图片调度、圆圈勾选、拖选、全选、指定与批量删除、删后服务端核对、圆形笑脸入口跟随鼠标靠近右下角淡入淡出、下载选中（默认自动转 PNG/GIF，可选 WebP 原图 / PNG / JPG / GIF；单张另存为 / 多张选文件夹 / Ctrl+S）、长按拖出到其他应用；详见 `docs/emoji-manager/` | 自有 |
+| `00-gm-shim.js` | 最早注入。`GM_*` 兼容层、右下角全屏按钮与齿轮、四页设置面板（常规／增强／更新／账号）、全屏快捷键录制 | MIT |
+| `05-background-manager.js` | 窗口最小化／隐藏时暂停正在播放的视频 | MIT |
+| `10-frequenk-enhancer.user.js` | 网页体验增强，Frequenk 上游 6.3 的桌面修改版。保留跳直播、跳广告、屏蔽、画质等；**`handleAIDetection()` 当前标记 `[DISABLED] return false`，AI 喜好只有开关/配置入口** | GPL-3.0 |
+| `11-akface-fullscreen.user.js` | akface 全屏优化修改版（移除问题反馈菜单）；与原生无边框全屏不是同一功能 | GPL-3.0 |
+| `16-save-video.js` | 下载按钮、当前作品识别与下载选项、默认下载类型、保存目录、解析接口 | MIT |
+| `17-glass-nav.js` | 隐藏左侧四个入口；默认关闭 | MIT |
+| `18-hide-assistant.js` | 隐藏智能助手悬浮球；默认关闭 | MIT |
+| `20-layout-lab.js` | 布局实验，默认关闭 | MIT |
+| `21-emoji-manager.js` | 收藏表情管理：虚拟网格、批量删除核对、格式转换与下载、长按拖出；默认关闭，详情见 [说明](../../docs/emoji-manager/README.md) | MIT |
 
-**未包含**：12-douyinplus、13-smartfeed —— 文件头无许可证声明，请按 docs/THIRD_PARTY_DEPENDENCIES.md 自行获取。v2.2.1 起移除了未被引用的历史 `00-vue.min.js`（实为 Vue 2.7.16），v2.2.4 起移除了视频嗅探脚本 `15-akface-download.user.js`。
-停用脚本：增强类脚本（10/17/18/21）在右下角齿轮「功能开关」中勾选并重启生效；也可以把后缀改成 `.disabled`。
-
-10 号脚本保留原作者 Frequenk、GPL-3.0 声明、上游来源与修改说明；当前基线为上游 6.3，修改后的完整对应源码即本目录文件，不是 6.1 或上游原版。v2.2.8 为正式版，项目自有代码仍按 MIT 授权；完整改动与许可边界见根目录 `LICENSES.md`、`docs/THIRD_PARTY_DEPENDENCIES.md` 与 `docs/RND_v2.2.8-test.md`。
+- 默认禁用：`10`、`17`、`18`、`21`，由 `src-launcher/src/prefs.rs::DEFAULT_DISABLED_SCRIPTS` 决定。用户在设置里启用全部后 `disabled_scripts` 是空数组，必须原样保留。
+- 增强脚本的即时开关通过 `window.__DY_ENHANCER__` 操作；不要另存一份开关状态。
+- 上游脚本作者、来源和修改边界见 [LICENSES.md](../../LICENSES.md)、[第三方依赖](../../docs/THIRD_PARTY_DEPENDENCIES.md) 与 [v2.2.8 研发记录](../../docs/RND_v2.2.8-test.md)。不要把上游版本误写成当前桌面修改版的真实状态。

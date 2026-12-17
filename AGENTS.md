@@ -1,13 +1,34 @@
-# AGENTS.md — project rules for automated agents
+# AGENTS.md — 先读这里
 
-This repository is a Windows desktop launcher with a signed auto-updater. These rules apply to every agent/tool (DSH, Codex, Claude, Cursor, etc.).
+这个仓库是个人维护的 Windows 桌面封装：Rust + WebView2 宿主、可选的页面增强脚本、签名自动更新。适用于 DSH、Codex、Claude、Cursor 以及任何接手的人。
 
-## Releases (mandatory, no exceptions)
+## 📖 入场顺序
 
-- Read `RELEASING.md` before changing versions or releasing.
-- Before building anything, you may run `scripts/release.ps1 -PreflightOnly` to validate versions, key, clean tree, branch, origin, gh auth and that the release/tag do not already exist.
-- Every release must go through `scripts/release.ps1 -Publish`. It builds, signs with the offline Ed25519 key, verifies the signature with the launcher's embedded public key, commits only `releases/PACKAGE_SHA256.txt`, pushes `main`, creates the GitHub Release with **both** `Douyin-Web-Desktop-Portable.zip` and `Douyin-Web-Desktop-Portable.zip.sig`, and verifies assets/digest/tag/latest.
-- Never call `gh release create`, `gh release upload`, or manually upload assets. Never publish without `Douyin-Web-Desktop-Portable.zip.sig`. Never create/tag a release before the corresponding commit is pushed to `main`.
-- Signing private key: never commit, log, print, or upload. `scripts/release.ps1` resolves it from `-KeyPath`, `DWD_SIGNING_KEY`, or this clone's local git config `dwd.signingKeyPath` (configured on this machine); on a fresh clone ask the operator for the path; never replace or regenerate the key.
-- Keep versions identical in `VERSION`, `src-launcher/Cargo.toml`, `src-launcher/Cargo.lock`, and version literals in `scripts/build-portable.ps1` (`release.ps1` checks).
-- Do not release or push unless the operator explicitly asks for a release/push.
+1. 想了解用户-facing 功能：读 [README.md](README.md)。
+2. 准备改代码：读 [docs/HANDOVER.md](docs/HANDOVER.md)（初心、架构、偏好边界、踩坑、未解问题、验收入口）。
+3. 涉及版本号、构建、签名、Release：必须先读 [RELEASING.md](RELEASING.md)。
+4. 查历史决策：先看 [CHANGELOG.md](CHANGELOG.md) 与 `docs/`；不要从旧聊天或过期注释猜现状。
+
+## 🧭 产品底线
+
+- 轻量、本地优先、用户可控；增强脚本默认关闭；不要擅自扩权或加入绕过平台限制的能力。
+- 不破坏用户数据：偏好兼容旧文件、保留未知字段；Cookie/密钥/私钥绝不明文进入日志、仓库或回复。
+- 下载宁可不做也不认错作品；更新必须校验 SHA256 与 Ed25519 签名，失败可回滚。
+- 正常窗口保留原生标题栏；不要恢复“透明小图标”或已撤回的自绘胶囊方案。细节见 HANDOVER 的踩坑档案。
+- 提交、推送、发版只在用户明确要求时执行。未实测的事写“未验证”，不凭静态阅读宣称通过。
+
+## 🚦 改动与验证
+
+- 小步、最小有效改动；先看相关代码和测试，不为凑提交升级依赖或重构无关模块。
+- 修改 Rust 后运行 `cargo test --manifest-path src-launcher\Cargo.toml`；修改注入脚本运行 `node --check` 并真实加载 WebView 验收关键交互。
+- 偏好存储、全屏状态、更新路径属于高风险区：至少覆盖 HANDOVER §7 对应实测；必要时请独立子代理只读审查。
+- 新功能/设置/快捷键同步 README 与 CHANGELOG；架构、设计取舍、踩坑、未解问题同步 `docs/HANDOVER.md`。不要把长篇细节堆回 README 首页。
+
+## 📦 Releases（强制，无例外）
+
+- 所有正式发布都走 `scripts/release.ps1 -Publish`；可先 `scripts/release.ps1 -PreflightOnly`。禁止手工 `gh release create` / `gh release upload`，禁止覆盖已发布资产或跳过 `.sig`。
+- 版本号必须一致：`VERSION`、`src-launcher/Cargo.toml`、`src-launcher/Cargo.lock`、`scripts/build-portable.ps1`；同步更新 README、CHANGELOG 与发布说明。发布前提交全部源码，工作区只允许发布脚本修改 `releases/PACKAGE_SHA256.txt`。
+- 脚本会构建、Ed25519 签名、用客户端内嵌公钥验签、仅提交 manifest、推送 main，创建同时含 `Douyin-Web-Desktop-Portable.zip` 与 `.sig` 的 GitHub Release，并回读摘要/tag/latest。
+- 私钥只从 `-KeyPath`、`DWD_SIGNING_KEY` 或本机 local git config `dwd.signingKeyPath` 解析。绝不提交、打印、上传或更换；新克隆缺少密钥时问项目所有者。绝不能放进仓库。
+- 发布后必须验证：资产齐全、`.sig` 能验证 ZIP、latest/tag/main 一致，并用上一版已安装客户端实际完成“检查更新 → 立即更新”。
+- 只在用户明确要求发版时发布；未签名构建只能本地调试，不可当正式包上传。
