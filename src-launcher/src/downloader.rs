@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -16,18 +16,18 @@ const UA_PC: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
 const MAX_CONCURRENT_DOWNLOADS: usize = 4;
 const LOW_SPEED_WINDOW: Duration = Duration::from_secs(30);
 const MIN_SPEED_BYTES_PER_SEC: u64 = 20 * 1024;
-const DOWNLOAD_TOTAL_TIMEOUT: Duration = Duration::from_secs(120);
-const DOWNLOAD_READ_POLL: Duration = Duration::from_millis(500);
+const DOWNLOAD_BODY_POLL: Duration = Duration::from_millis(500);
+const DOWNLOAD_HEADERS_TIMEOUT: Duration = Duration::from_secs(45);
+const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_RETRY_DELAY: Duration = Duration::from_millis(400);
 const DOWNLOAD_MAX_ATTEMPTS: usize = 2;
-const READ_BUFFER_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct DownloadPolicy {
     low_speed_window: Duration,
     min_bytes_per_sec: u64,
-    read_poll_timeout: Duration,
-    total_timeout: Duration,
+    body_poll_timeout: Duration,
+    headers_timeout: Duration,
     retry_delay: Duration,
     max_attempts: usize,
 }
@@ -35,14 +35,15 @@ struct DownloadPolicy {
 const PRODUCTION_POLICY: DownloadPolicy = DownloadPolicy {
     low_speed_window: LOW_SPEED_WINDOW,
     min_bytes_per_sec: MIN_SPEED_BYTES_PER_SEC,
-    read_poll_timeout: DOWNLOAD_READ_POLL,
-    total_timeout: DOWNLOAD_TOTAL_TIMEOUT,
+    body_poll_timeout: DOWNLOAD_BODY_POLL,
+    headers_timeout: DOWNLOAD_HEADERS_TIMEOUT,
     retry_delay: DOWNLOAD_RETRY_DELAY,
     max_attempts: DOWNLOAD_MAX_ATTEMPTS,
 };
 
 static SHARED_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-static DOWNLOAD_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+static DOWNLOAD_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static DOWNLOAD_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 fn http_agent() -> &'static ureq::Agent {
     SHARED_AGENT.get_or_init(|| {
@@ -52,24 +53,31 @@ fn http_agent() -> &'static ureq::Agent {
     })
 }
 
-fn build_download_agent(read_poll_timeout: Duration) -> ureq::Agent {
-    // No overall ureq deadline: it would take precedence over timeout_read and make a
-    // stalled socket block until that deadline. Instead each read wakes up at
-    // read_poll_timeout so the throughput window and the total deadline can be checked.
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(read_poll_timeout)
-        .build()
+fn download_runtime() -> &'static tokio::runtime::Runtime {
+    DOWNLOAD_RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_io()
+            .enable_time()
+            .thread_name("dwd-download-io")
+            .build()
+            .expect("failed to initialize download runtime")
+    })
 }
 
-fn download_agent(policy: &DownloadPolicy) -> ureq::Agent {
-    if policy.read_poll_timeout == PRODUCTION_POLICY.read_poll_timeout {
-        DOWNLOAD_AGENT
-            .get_or_init(|| build_download_agent(policy.read_poll_timeout))
-            .clone()
-    } else {
-        build_download_agent(policy.read_poll_timeout)
+fn download_client() -> Result<reqwest::Client, String> {
+    if let Some(client) = DOWNLOAD_CLIENT.get() {
+        return Ok(client.clone());
     }
+    let client = download_runtime()
+        .block_on(async {
+            reqwest::Client::builder()
+                .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+                .no_proxy()
+                .build()
+        })
+        .map_err(|e| format!("http client init: {e}"))?;
+    Ok(DOWNLOAD_CLIENT.get_or_init(|| client).clone())
 }
 
 #[derive(Debug, Deserialize)]
@@ -312,9 +320,8 @@ impl ThroughputGuard {
     }
 }
 
-/// Content-Length describes the encoded body. Only trust it when no
-/// Content-Encoding header is present (ureq removes both headers after its own
-/// gzip decompression, so `content_length()` is also None in that case).
+/// Content-Length describes the encoded body, so it must only be used when no
+/// Content-Encoding header is present.
 fn expected_content_length(
     has_content_encoding: bool,
     content_length: Option<u64>,
@@ -326,85 +333,7 @@ fn expected_content_length(
     }
 }
 
-/// Streams `reader` into the caller-guarded part file, checking the sliding
-/// throughput window, the overall deadline and the expected length.
-fn stream_body_to_part<R: Read>(
-    mut reader: R,
-    part: &Path,
-    expected_len: Option<u64>,
-    policy: &DownloadPolicy,
-    attempt_started: Instant,
-    can_retry_timed_out_reads: bool,
-) -> Result<u64, String> {
-    let mut throughput = ThroughputGuard::new(
-        policy.min_bytes_per_sec,
-        policy.low_speed_window,
-        Instant::now(),
-    );
-    let bytes = {
-        let file = File::create(part).map_err(|e| format!("create file: {e}"))?;
-        let mut writer = BufWriter::with_capacity(64 * 1024, file);
-        let mut buf = vec![0u8; READ_BUFFER_BYTES];
-        let mut written: u64 = 0;
-        loop {
-            if attempt_started.elapsed() >= policy.total_timeout {
-                return Err(format!(
-                    "download timeout after {:?} ({} bytes received)",
-                    policy.total_timeout, written
-                ));
-            }
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    writer.write_all(&buf[..n]).map_err(|e| format!("write: {e}"))?;
-                    written = written.saturating_add(n as u64);
-                    let now = Instant::now();
-                    throughput.record(n as u64, now);
-                    if let Some(reason) = throughput.slow_reason(now) {
-                        return Err(reason);
-                    }
-                }
-                Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(ref e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    let now = Instant::now();
-                    if let Some(reason) = throughput.slow_reason(now) {
-                        return Err(reason);
-                    }
-                    if !can_retry_timed_out_reads {
-                        // ureq's chunk-size line parser does not preserve partial
-                        // parsing state across a timed-out read; fail cleanly instead
-                        // of risking a mis-parsed chunked stream.
-                        return Err(format!("read stalled: {e}"));
-                    }
-                    // Length-delimited and close-delimited readers keep their
-                    // position on a socket read timeout, so poll again and keep
-                    // evaluating the sliding window.
-                    continue;
-                }
-                Err(e) => {
-                    if let Some(exp) = expected_len {
-                        if written < exp {
-                            return Err(format!(
-                                "length mismatch: expected {exp} bytes, got {written} (read error: {e})"
-                            ));
-                        }
-                    }
-                    return Err(format!("read: {e}"));
-                }
-            }
-        }
-        writer.flush().map_err(|e| format!("flush: {e}"))?;
-        writer
-            .get_ref()
-            .sync_all()
-            .map_err(|e| format!("sync: {e}"))?;
-        written
-    };
+fn verify_download_length(bytes: u64, expected_len: Option<u64>) -> Result<u64, String> {
     if let Some(exp) = expected_len {
         if bytes != exp {
             return Err(format!(
@@ -415,42 +344,212 @@ fn stream_body_to_part<R: Read>(
     Ok(bytes)
 }
 
+struct TrackingWriter<W: Write> {
+    inner: W,
+    written: u64,
+}
+
+impl<W: Write> TrackingWriter<W> {
+    fn new(inner: W) -> Self {
+        Self { inner, written: 0 }
+    }
+
+    fn get_ref(&self) -> &W {
+        &self.inner
+    }
+}
+
+impl<W: Write> Write for TrackingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.written = self.written.saturating_add(n as u64);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Writes decoded body bytes to disk. `TrackingWriter` counts bytes actually
+/// flushed into the BufWriter backing file (for gzip this is decoded size).
+enum BodySink {
+    Raw(TrackingWriter<BufWriter<File>>),
+    Gzip(flate2::write::GzDecoder<TrackingWriter<BufWriter<File>>>),
+}
+
+impl BodySink {
+    fn new(file: File, gzip: bool) -> Self {
+        let writer = TrackingWriter::new(BufWriter::with_capacity(64 * 1024, file));
+        if gzip {
+            Self::Gzip(flate2::write::GzDecoder::new(writer))
+        } else {
+            Self::Raw(writer)
+        }
+    }
+
+    fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), String> {
+        match self {
+            Self::Raw(writer) => writer
+                .write_all(chunk)
+                .map_err(|e| format!("write: {e}")),
+            Self::Gzip(decoder) => decoder
+                .write_all(chunk)
+                .map_err(|e| format!("write: {e}")),
+        }
+    }
+
+    fn finish(self) -> Result<u64, String> {
+        let mut writer = match self {
+            Self::Raw(writer) => writer,
+            Self::Gzip(decoder) => decoder
+                .finish()
+                .map_err(|e| format!("gzip finish: {e}"))?,
+        };
+        writer.flush().map_err(|e| format!("flush: {e}"))?;
+        writer
+            .get_ref()
+            .get_ref()
+            .sync_all()
+            .map_err(|e| format!("sync: {e}"))?;
+        Ok(writer.written)
+    }
+}
+
+/// Async body delivery: headers/TTFB are bounded only by `headers_timeout` in
+/// the caller, while each body chunk wait is bounded by `body_poll_timeout`.
+/// A poll timeout only drops the pending `chunk()` future (safe with hyper's
+/// h1/h2 body decoder, which keeps its framing state inside the connection);
+/// it does not fail the download unless the sliding throughput window is low.
+async fn download_once_async(
+    client: &reqwest::Client,
+    url: &str,
+    part: &Path,
+    policy: &DownloadPolicy,
+) -> Result<u64, String> {
+    let request = client
+        .get(url)
+        .header(reqwest::header::REFERER, "https://www.douyin.com/")
+        .header(reqwest::header::USER_AGENT, UA_PC)
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip");
+    let mut resp = match tokio::time::timeout(policy.headers_timeout, request.send()).await {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(e)) => return Err(format!("http: {e}")),
+        Err(_) => {
+            return Err(format!(
+                "headers timeout after {:?}",
+                policy.headers_timeout
+            ))
+        }
+    };
+    let status = resp.status().as_u16();
+    // No Range is sent, so only a complete 200 representation is acceptable;
+    // an unsolicited 206 must not be mistaken for a complete file.
+    if status != 200 {
+        return Err(format!("http {status}"));
+    }
+    let content_encoding = resp
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let is_gzip = matches!(content_encoding.as_deref(), Some("gzip") | Some("x-gzip"));
+    if let Some(enc) = content_encoding.as_deref() {
+        if !matches!(enc, "gzip" | "x-gzip" | "identity") {
+            return Err(format!("unsupported content-encoding: {enc}"));
+        }
+    }
+    let has_content_encoding = content_encoding.is_some();
+    let expected_len = if is_gzip {
+        None
+    } else {
+        expected_content_length(has_content_encoding, resp.content_length())
+    };
+    if let Some(content_type) = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    {
+        let ct = content_type.trim().to_ascii_lowercase();
+        if ct.starts_with("text/html") || ct.starts_with("application/xhtml") {
+            return Err(format!("unexpected html response (Content-Type: {content_type})"));
+        }
+    }
+
+    let file = File::create(part).map_err(|e| format!("create file: {e}"))?;
+    let mut sink = BodySink::new(file, is_gzip);
+    let mut throughput = ThroughputGuard::new(
+        policy.min_bytes_per_sec,
+        policy.low_speed_window,
+        Instant::now(),
+    );
+    let mut received: u64 = 0;
+    loop {
+        let next = match tokio::time::timeout(policy.body_poll_timeout, resp.chunk()).await {
+            Ok(result) => result,
+            Err(_) => {
+                let now = Instant::now();
+                if let Some(reason) = throughput.slow_reason(now) {
+                    return Err(reason);
+                }
+                continue;
+            }
+        };
+        match next {
+            Ok(Some(chunk)) => {
+                if chunk.is_empty() {
+                    continue;
+                }
+                sink.write_chunk(chunk.as_ref())?;
+                let now = Instant::now();
+                received = received.saturating_add(chunk.len() as u64);
+                // For gzip this counts compressed network progress; the final
+                // reported size is the decoded byte count from BodySink.
+                throughput.record(chunk.len() as u64, now);
+                if let Some(reason) = throughput.slow_reason(now) {
+                    return Err(reason);
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                if let Some(exp) = expected_len {
+                    if received < exp {
+                        return Err(format!(
+                            "length mismatch: expected {exp} bytes, got {received} (read error: {e})"
+                        ));
+                    }
+                }
+                return Err(format!("read: {e}"));
+            }
+        }
+    }
+    let bytes = sink.finish()?;
+    if bytes == 0 {
+        return Err("empty response body".to_string());
+    }
+    verify_download_length(bytes, expected_len)
+}
+
 /// 流式下载直接写临时 .part 文件，校验成功后原子重命名，不在内存中缓冲整段视频。
 /// 每次尝试都从 0 重下（不发送 Range、不续写旧 `.part`），因此无需处理 206/回卷。
+/// 连接/ TLS / TTFB / 响应头由 headers_timeout 约束；body 分块等待使用 body_poll_timeout
+/// 只用于检查滑动窗口，没有按总时长杀健康慢速流的固定 deadline。
 fn download_stream_once_with_policy(
     url: &str,
     dest: &Path,
     policy: &DownloadPolicy,
 ) -> Result<u64, String> {
-    let attempt_started = Instant::now();
     let part = part_path(dest);
     let mut guard = PartFile::new(part);
-    let resp = download_agent(policy)
-        .get(url)
-        .set("Referer", "https://www.douyin.com/")
-        .set("User-Agent", UA_PC)
-        .call()
-        .map_err(|e| format!("http: {e}"))?;
-    // No Range is sent, so only a complete 200 representation is acceptable;
-    // an unsolicited 206 must not be mistaken for a complete file.
-    if resp.status() != 200 {
-        return Err(format!("http {}", resp.status()));
-    }
-    let has_content_encoding = resp.header("Content-Encoding").is_some();
-    let declared_len = resp
-        .header("Content-Length")
-        .and_then(|v| v.trim().parse::<u64>().ok());
-    let expected_len = expected_content_length(has_content_encoding, declared_len);
-    let can_retry_timed_out_reads = resp.header("Transfer-Encoding").is_none();
-    let reader = resp.into_reader();
-    let bytes = stream_body_to_part(
-        reader,
-        guard.path(),
-        expected_len,
+    let client = download_client()?;
+    let part_for_async = guard.path().to_path_buf();
+    let bytes = download_runtime().block_on(download_once_async(
+        &client,
+        url,
+        &part_for_async,
         policy,
-        attempt_started,
-        can_retry_timed_out_reads,
-    )?;
+    ))?;
     fs::rename(guard.path(), dest).map_err(|e| format!("rename: {e}"))?;
     guard.disarm();
     Ok(bytes)
@@ -794,7 +893,7 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Cursor, Write};
+    use std::io::{self, Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::sync::atomic::AtomicU64;
@@ -806,8 +905,8 @@ mod tests {
         DownloadPolicy {
             low_speed_window: TEST_WINDOW,
             min_bytes_per_sec: 20 * 1024,
-            read_poll_timeout: Duration::from_millis(25),
-            total_timeout: Duration::from_secs(8),
+            body_poll_timeout: Duration::from_millis(25),
+            headers_timeout: Duration::from_secs(3),
             retry_delay: Duration::from_millis(20),
             max_attempts,
         }
@@ -1014,6 +1113,8 @@ mod tests {
     fn production_policy_keeps_30s_window_20kib_floor_and_4_workers() {
         assert_eq!(PRODUCTION_POLICY.low_speed_window, Duration::from_secs(30));
         assert_eq!(PRODUCTION_POLICY.min_bytes_per_sec, 20 * 1024);
+        assert_eq!(PRODUCTION_POLICY.body_poll_timeout, Duration::from_millis(500));
+        assert_eq!(PRODUCTION_POLICY.headers_timeout, Duration::from_secs(45));
         assert_eq!(PRODUCTION_POLICY.max_attempts, 2);
         assert_eq!(MAX_CONCURRENT_DOWNLOADS, 4);
     }
@@ -1060,29 +1161,14 @@ mod tests {
 
     #[test]
     fn reader_length_mismatch_both_directions_cleans_part() {
-        let td = TempDir::new("reader-mismatch");
-        let dest = td.path.join("out.bin");
-        let part = part_path(&dest);
-        let cases = [
-            (vec![1u8; 4], Some(10u64)),
-            (vec![2u8; 10], Some(4u64)),
-        ];
-        for (data, expected) in cases {
-            let guard = PartFile::new(part.clone());
-            let res = stream_body_to_part(
-                Cursor::new(data),
-                guard.path(),
-                expected,
-                &test_policy(1),
-                Instant::now(),
-                true,
-            );
-            let err = res.unwrap_err();
+        // Fewer bytes than expected and more bytes than expected are both
+        // rejected by the final length check before rename can happen.
+        for (bytes, expected) in [(4u64, Some(10u64)), (10u64, Some(4u64))] {
+            let err = verify_download_length(bytes, expected).unwrap_err();
             assert!(err.contains("length mismatch"), "unexpected error: {err}");
-            drop(guard);
-            assert!(!part.exists());
-            assert!(!dest.exists());
         }
+        assert_eq!(verify_download_length(10, Some(10)).unwrap(), 10);
+        assert_eq!(verify_download_length(10, None).unwrap(), 10);
     }
 
     #[test]
@@ -1284,37 +1370,15 @@ mod tests {
         assert!(!part.exists());
         assert!(!dest.exists());
 
-        struct PanicReader {
-            first: Vec<u8>,
-            sent_first: bool,
-        }
-        impl Read for PanicReader {
-            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                if self.sent_first {
-                    panic!("simulated interrupt inside reader");
-                }
-                self.sent_first = true;
-                let n = self.first.len().min(buf.len());
-                buf[..n].copy_from_slice(&self.first[..n]);
-                Ok(n)
-            }
-        }
-
+        // Simulate an unwind while the guard and BodySink are both live.
         let result = catch_unwind(AssertUnwindSafe(|| {
             let guard = PartFile::new(part.clone());
-            let _ = stream_body_to_part(
-                PanicReader {
-                    first: vec![0x33u8; 4096],
-                    sent_first: false,
-                },
-                guard.path(),
-                Some(100_000),
-                &test_policy(1),
-                Instant::now(),
-                true,
-            );
+            let file = File::create(guard.path()).unwrap();
+            let mut sink = BodySink::new(file, false);
+            sink.write_chunk(&vec![0x33u8; 4096]).unwrap();
+            panic!("simulated interrupt while streaming");
         }));
-        assert!(result.is_err(), "PanicReader should unwind");
+        assert!(result.is_err(), "simulated interrupt should unwind");
         assert!(
             !part.exists(),
             "Drop guard must remove the part file during unwind"
@@ -1383,6 +1447,229 @@ mod tests {
         let got = download_stream_with_policy(&server.url(), &dest, &test_policy(1)).unwrap();
         assert_eq!(got, expected.len() as u64);
         assert_eq!(fs::read(&dest).unwrap(), expected);
+        assert!(!part_path(&dest).exists());
+        server.finish();
+    }
+
+    #[test]
+    fn delayed_response_headers_600_to_1000ms_succeed_despite_short_body_poll() {
+        let body: Vec<u8> = (0..48_000u32).map(|i| (i % 211) as u8).collect();
+        let body_for_server = body.clone();
+        let server = spawn_server(1, move |mut s, _, _| {
+            std::thread::sleep(Duration::from_millis(800));
+            send_exact(&mut s, &body_for_server);
+        });
+        let td = TempDir::new("delayed-headers");
+        let dest = td.path.join("video.mp4");
+        let policy = test_policy(1);
+        assert_eq!(policy.body_poll_timeout, Duration::from_millis(25));
+        let started = Instant::now();
+        let got = download_stream_with_policy(&server.url(), &dest, &policy).unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(750),
+            "server delay was not exercised: {elapsed:?}"
+        );
+        assert_eq!(got, body.len() as u64);
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        assert!(!part_path(&dest).exists());
+        server.finish();
+    }
+
+    #[test]
+    fn headers_phase_timeout_is_separate_and_enforced() {
+        let server = spawn_server(1, move |mut s, _, _| {
+            std::thread::sleep(Duration::from_millis(700));
+            // The client has already timed out and closed; ignore write errors.
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 4\r\nConnection: close\r\n\r\nABCD",
+            );
+        });
+        let td = TempDir::new("headers-timeout");
+        let dest = td.path.join("video.mp4");
+        let mut policy = test_policy(1);
+        policy.headers_timeout = Duration::from_millis(150);
+        let started = Instant::now();
+        let err = download_stream_with_policy(&server.url(), &dest, &policy).unwrap_err();
+        let elapsed = started.elapsed();
+        assert!(err.contains("headers timeout"), "unexpected error: {err}");
+        assert!(
+            elapsed < Duration::from_millis(600),
+            "headers timeout was not enforced promptly: {elapsed:?}"
+        );
+        assert!(!dest.exists());
+        assert!(!part_path(&dest).exists());
+        server.finish();
+    }
+
+    #[test]
+    fn chunked_stream_with_600ms_gaps_at_33kib_per_sec_is_not_failed_by_body_poll() {
+        let chunk_size = 20 * 1024usize;
+        let chunk_count = 5usize;
+        let mut body = Vec::with_capacity(chunk_size * chunk_count);
+        for i in 0..(chunk_size * chunk_count) {
+            body.push((i % 251) as u8);
+        }
+        let body_for_server = body.clone();
+        let server = spawn_server(1, move |mut s, _, _| {
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            write_all(&mut s, head.as_bytes());
+            for i in 0..chunk_count {
+                if i > 0 {
+                    // ~20 KiB every 600ms = ~33 KiB/s, above the 20 KiB/s floor,
+                    // but each gap is longer than the 500ms body poll timeout.
+                    std::thread::sleep(Duration::from_millis(600));
+                }
+                let chunk = &body_for_server[i * chunk_size..(i + 1) * chunk_size];
+                write_all(&mut s, format!("{:x}\r\n", chunk.len()).as_bytes());
+                write_all(&mut s, chunk);
+                write_all(&mut s, b"\r\n");
+            }
+            write_all(&mut s, b"0\r\n\r\n");
+        });
+        let td = TempDir::new("chunked-healthy-gaps");
+        let dest = td.path.join("video.mp4");
+        let policy = DownloadPolicy {
+            low_speed_window: Duration::from_secs(1),
+            min_bytes_per_sec: 20 * 1024,
+            body_poll_timeout: Duration::from_millis(500),
+            headers_timeout: Duration::from_secs(3),
+            retry_delay: Duration::from_millis(20),
+            max_attempts: 1,
+        };
+        let started = Instant::now();
+        let got = download_stream_with_policy(&server.url(), &dest, &policy).unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(2200),
+            "600ms gaps were not exercised: {elapsed:?}"
+        );
+        assert_eq!(got, body.len() as u64);
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        assert!(!part_path(&dest).exists());
+        server.finish();
+    }
+
+    #[test]
+    fn truncated_chunked_payload_fails_and_cleans_part() {
+        let server = spawn_server(1, move |mut s, _, _| {
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            write_all(&mut s, head.as_bytes());
+            // Declares a 1000-byte chunk (0x3e8) but sends only 500 bytes and
+            // closes gracefully without the rest or the terminating chunk.
+            write_all(&mut s, b"3e8\r\n");
+            write_all(&mut s, &vec![0x44u8; 500]);
+        });
+        let td = TempDir::new("chunked-truncated-payload");
+        let dest = td.path.join("video.mp4");
+        let err = download_stream_with_policy(&server.url(), &dest, &test_policy(1)).unwrap_err();
+        assert!(
+            err.contains("read") || err.contains("length mismatch"),
+            "unexpected error: {err}"
+        );
+        assert!(!dest.exists(), "truncated chunked body must not be renamed");
+        assert!(!part_path(&dest).exists());
+        server.finish();
+    }
+
+    #[test]
+    fn chunked_body_without_terminating_chunk_fails_and_cleans_part() {
+        let server = spawn_server(1, move |mut s, _, _| {
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            write_all(&mut s, head.as_bytes());
+            // Complete data chunk, but EOF arrives before the required 0-length
+            // terminator, so the message is still incomplete.
+            write_all(&mut s, b"2\r\nAB\r\n");
+        });
+        let td = TempDir::new("chunked-missing-terminator");
+        let dest = td.path.join("video.mp4");
+        let err = download_stream_with_policy(&server.url(), &dest, &test_policy(1)).unwrap_err();
+        assert!(
+            err.contains("read") || err.contains("length mismatch"),
+            "unexpected error: {err}"
+        );
+        assert!(!dest.exists());
+        assert!(!part_path(&dest).exists());
+        server.finish();
+    }
+
+    #[test]
+    fn sustained_healthy_stream_outlives_headers_timeout_without_total_deadline() {
+        let chunk_size = 4096usize;
+        let chunk_count = 20usize;
+        let mut body = Vec::with_capacity(chunk_size * chunk_count);
+        for i in 0..(chunk_size * chunk_count) {
+            body.push((i % 233) as u8);
+        }
+        let body_for_server = body.clone();
+        let server = spawn_server(1, move |mut s, _, _| {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body_for_server.len()
+            );
+            write_all(&mut s, head.as_bytes());
+            for (i, chunk) in body_for_server.chunks(chunk_size).enumerate() {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                write_all(&mut s, chunk);
+            }
+        });
+        let td = TempDir::new("no-total-deadline");
+        let dest = td.path.join("video.mp4");
+        let mut policy = test_policy(1);
+        // Headers come back immediately; the healthy body (~80 KiB/s) keeps
+        // running long after headers_timeout. There is no overall deadline.
+        policy.headers_timeout = Duration::from_millis(150);
+        policy.body_poll_timeout = Duration::from_millis(50);
+        let started = Instant::now();
+        let got = download_stream_with_policy(&server.url(), &dest, &policy).unwrap();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(800),
+            "body did not outlive headers_timeout: {elapsed:?}"
+        );
+        assert_eq!(got, body.len() as u64);
+        assert_eq!(fs::read(&dest).unwrap(), body);
+        assert!(!part_path(&dest).exists());
+        server.finish();
+    }
+
+    #[test]
+    fn empty_200_body_is_rejected_and_cleans_part() {
+        let server = spawn_server(1, move |mut s, _, _| {
+            write_all(
+                &mut s,
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        });
+        let td = TempDir::new("empty-200");
+        let dest = td.path.join("video.mp4");
+        let err = download_stream_with_policy(&server.url(), &dest, &test_policy(1)).unwrap_err();
+        assert!(err.contains("empty response body"), "unexpected error: {err}");
+        assert!(!dest.exists());
+        assert!(!part_path(&dest).exists());
+        server.finish();
+    }
+
+    #[test]
+    fn html_error_page_with_200_is_rejected_and_cleans_part() {
+        let page = b"<html><body>captcha challenge</body></html>";
+        let page_for_server = page.to_vec();
+        let server = spawn_server(1, move |mut s, _, _| {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                page_for_server.len()
+            );
+            write_all(&mut s, head.as_bytes());
+            write_all(&mut s, &page_for_server);
+        });
+        let td = TempDir::new("html-200");
+        let dest = td.path.join("video.mp4");
+        fs::write(part_path(&dest), b"stale partial").unwrap();
+        let err = download_stream_with_policy(&server.url(), &dest, &test_policy(1)).unwrap_err();
+        assert!(err.contains("unexpected html"), "unexpected error: {err}");
+        assert!(!dest.exists());
         assert!(!part_path(&dest).exists());
         server.finish();
     }
