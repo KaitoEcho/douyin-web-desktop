@@ -54,7 +54,10 @@ Copyright (c) 2026 YG。以上自有代码按根目录 `LICENSE`（MIT License�
 | webview2-com | MIT | WebView2 COM 绑定 |
 | windows、windows-core | MIT OR Apache-2.0 | Win32 API 绑定 |
 | serde、serde_json | MIT OR Apache-2.0 | 偏好与消息序列化 |
-| ureq | MIT OR Apache-2.0 | 下载与 GM 跨域请求 |
+| ureq | MIT OR Apache-2.0 | GM 跨域请求与更新下载等既有网络路径 |
+| reqwest | MIT OR Apache-2.0 | 隔离 R&D 媒体流下载（rustls-tls，无默认特性） |
+| tokio | MIT | 异步下载运行时、分层超时与分块读取 |
+| flate2 | MIT OR Apache-2.0 | 下载响应 gzip 流式解码 |
 | base64 | MIT OR Apache-2.0 | 二进制响应编码 |
 | zip | MIT | 解压更新包（仅更新功能使用） |
 | sha2 | MIT OR Apache-2.0 | 校验更新包 SHA256 |
@@ -62,4 +65,4 @@ Copyright (c) 2026 YG。以上自有代码按根目录 `LICENSE`（MIT License�
 | ed25519-dalek | BSD-3-Clause | 校验更新包 Ed25519 签名 |
 | winresource | MIT | 仅编译期，嵌入图标与版本信息 |
 
-`Cargo.lock` 共 151 个包（含编译期、平台专用包以及 v2.2.6 新增的 `zip`、`sha2`、`hex`、`ed25519-dalek` 及其传递依赖）。已核对的直接依赖均为宽松许可（MIT、Apache-2.0、ISC、BSD-3-Clause、0BSD、Zlib、Unlicense、CDLA-Permissive-2.0、Unicode-3.0），不含 GPL 类 Copyleft；完整传递依赖清单与许可证以 `Cargo.lock` 及各 crate 的 `Cargo.toml` 为准。
+`Cargo.lock` 共 197 个包（含编译期、平台专用包，以及隔离 R&D 新增的 `reqwest`、`tokio` 及其传递依赖；`flate2` 原先已由其他依赖引入）。已核对的直接依赖均为宽松许可（MIT、Apache-2.0、ISC、BSD-3-Clause、0BSD、Zlib、Unlicense、CDLA-Permissive-2.0、Unicode-3.0），不含 GPL 类 Copyleft；完整传递依赖清单与许可证以 `Cargo.lock` 及各 crate 的 `Cargo.toml` 为准。

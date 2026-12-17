@@ -239,13 +239,15 @@ fn unknown_fields(data: &Map<String, Value>) -> Map<String, Value> {
 struct DecodedPrefs {
     prefs: Prefs,
     legacy_v0: bool,
+    legacy_envelope: bool,
     top_unknown: Map<String, Value>,
     data_unknown: Map<String, Value>,
 }
 
-/// Accepts the current v2.2.7 flat JSON (v0) and the versioned envelope
-/// `{ "schemaVersion": 1, "data": { ... } }`. Unknown keys are kept separately
-/// so they can be carried into the next write.
+/// Accepts the v2.2.7 flat JSON (v0), the downgrade-compatible flat v1 shape
+/// `{ "schemaVersion": 1, ...prefs }`, and the temporary v1 envelope written by
+/// early R&D builds. Flat v1 is canonical because v2.2.7 ignores the extra
+/// `schemaVersion` key and can still read every known preference.
 fn decode_prefs(raw: &str) -> Option<DecodedPrefs> {
     let root: Value = serde_json::from_str(raw).ok()?;
     let obj = root.as_object()?;
@@ -253,41 +255,56 @@ fn decode_prefs(raw: &str) -> Option<DecodedPrefs> {
         None => Some(DecodedPrefs {
             prefs: prefs_from_data(obj),
             legacy_v0: true,
+            legacy_envelope: false,
             top_unknown: Map::new(),
             data_unknown: unknown_fields(obj),
         }),
         Some(version_value) => {
             let version = version_value.as_u64()?;
-            let data = obj.get("data")?.as_object()?;
-            let mut top_unknown = Map::new();
-            for (k, v) in obj {
-                if k != "schemaVersion" && k != "data" {
-                    top_unknown.insert(k.clone(), v.clone());
-                }
+            if version > PREFS_SCHEMA_VERSION {
+                return None;
             }
-            Some(DecodedPrefs {
-                prefs: prefs_from_data(data),
-                legacy_v0: version == 0,
-                top_unknown,
-                data_unknown: unknown_fields(data),
-            })
+            if let Some(data) = obj.get("data") {
+                let data = data.as_object()?;
+                let mut top_unknown = Map::new();
+                for (k, v) in obj {
+                    if k != "schemaVersion" && k != "data" {
+                        top_unknown.insert(k.clone(), v.clone());
+                    }
+                }
+                Some(DecodedPrefs {
+                    prefs: prefs_from_data(data),
+                    legacy_v0: version == 0,
+                    legacy_envelope: version == PREFS_SCHEMA_VERSION,
+                    top_unknown,
+                    data_unknown: unknown_fields(data),
+                })
+            } else {
+                Some(DecodedPrefs {
+                    prefs: prefs_from_data(obj),
+                    legacy_v0: version == 0,
+                    legacy_envelope: false,
+                    top_unknown: Map::new(),
+                    data_unknown: unknown_fields(obj),
+                })
+            }
         }
     }
 }
 
-fn build_envelope(
+fn build_flat_document(
     prefs: &Prefs,
     top_unknown: &Map<String, Value>,
     data_unknown: &Map<String, Value>,
 ) -> Value {
-    let mut data = match serde_json::to_value(prefs) {
+    let mut root = match serde_json::to_value(prefs) {
         Ok(Value::Object(map)) => map,
         _ => Map::new(),
     };
     // Prefs::disabled_scripts has skip_serializing_if = is_empty for the flat RPC
     // shape. Persist it explicitly so an intentional empty list round-trips
     // instead of being omitted and later mistaken for "missing -> defaults".
-    data.insert(
+    root.insert(
         "disabled_scripts".to_string(),
         Value::Array(
             prefs
@@ -298,22 +315,17 @@ fn build_envelope(
                 .collect(),
         ),
     );
-    for (k, v) in data_unknown {
-        if !is_known_pref_key(k) {
-            data.insert(k.clone(), v.clone());
-        }
-    }
-    let mut root = Map::new();
-    for (k, v) in top_unknown {
-        if k != "schemaVersion" && k != "data" {
-            root.insert(k.clone(), v.clone());
+    for source in [top_unknown, data_unknown] {
+        for (k, v) in source {
+            if k != "schemaVersion" && k != "data" && !is_known_pref_key(k) {
+                root.insert(k.clone(), v.clone());
+            }
         }
     }
     root.insert(
         "schemaVersion".to_string(),
         Value::from(PREFS_SCHEMA_VERSION),
     );
-    root.insert("data".to_string(), Value::Object(data));
     Value::Object(root)
 }
 
@@ -328,7 +340,7 @@ fn write_prefs_locked(data_dir: &Path, prefs: &Prefs) -> Result<(), String> {
         Some(decoded) => (&decoded.top_unknown, &decoded.data_unknown),
         None => (&empty, &empty),
     };
-    let document = build_envelope(prefs, top_unknown, data_unknown);
+    let document = build_flat_document(prefs, top_unknown, data_unknown);
     let json = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
     let tmp = data_dir.join(format!("download-preferences.{}.tmp", std::process::id()));
     fs::write(&tmp, &json).map_err(|e| e.to_string())?;
@@ -349,10 +361,10 @@ pub fn read_prefs(data_dir: &Path) -> Prefs {
         Some(decoded) => decoded,
         None => return Prefs::default(),
     };
-    if decoded.legacy_v0 {
+    if decoded.legacy_v0 || decoded.legacy_envelope {
         match write_prefs_locked(data_dir, &decoded.prefs) {
-            Ok(()) => log_line(data_dir, "prefs migration: v0->v1"),
-            Err(e) => log_line(data_dir, &format!("prefs migration v0->v1 failed: {e}")),
+            Ok(()) => log_line(data_dir, "prefs migration: v0->flat v1"),
+            Err(e) => log_line(data_dir, &format!("prefs migration v0->flat v1 failed: {e}")),
         }
     }
     decoded.prefs
@@ -464,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn flat_v0_is_auto_migrated_to_envelope_and_all_values_preserved() {
+    fn flat_v0_is_auto_migrated_to_flat_v1_and_all_values_preserved() {
         let td = TempDir::new("v0-migration");
         let legacy = json!({
             "media": false,
@@ -497,31 +509,31 @@ mod tests {
             stored.get("schemaVersion").and_then(Value::as_u64),
             Some(PREFS_SCHEMA_VERSION)
         );
-        assert!(stored.get("data").and_then(Value::as_object).is_some());
-        assert!(stored.get("media").is_none(), "flat keys move under data");
-        assert_eq!(stored["data"]["media"], json!(false));
-        assert_eq!(stored["data"]["music"], json!(true));
-        assert_eq!(stored["data"]["cover"], json!(true));
-        assert_eq!(stored["data"]["music_cover"], json!(true));
-        assert_eq!(stored["data"]["avatar"], json!(true));
-        assert_eq!(stored["data"]["text"], json!(true));
-        assert_eq!(stored["data"]["saveDir"], json!("D:\\Media\\DouyinTest"));
+        assert!(stored.get("data").is_none(), "canonical storage is flat, not an envelope");
+        assert_eq!(stored["media"], json!(false));
+        assert_eq!(stored["media"], json!(false));
+        assert_eq!(stored["music"], json!(true));
+        assert_eq!(stored["cover"], json!(true));
+        assert_eq!(stored["music_cover"], json!(true));
+        assert_eq!(stored["avatar"], json!(true));
+        assert_eq!(stored["text"], json!(true));
+        assert_eq!(stored["saveDir"], json!("D:\\Media\\DouyinTest"));
         assert_eq!(
-            stored["data"]["parseApi"],
+            stored["parseApi"],
             json!("https://parse.example.invalid/v1/parse")
         );
-        assert_eq!(stored["data"]["skippedVersion"], json!("2.2.7"));
+        assert_eq!(stored["skippedVersion"], json!("2.2.7"));
         assert_eq!(
-            stored["data"]["disabled_scripts"],
+            stored["disabled_scripts"],
             json!(["17-glass-nav.js", "custom.js"])
         );
         let log = fs::read_to_string(td.path.join("launcher.log")).unwrap_or_default();
-        assert!(log.contains("prefs migration: v0->v1"), "log was: {log}");
+        assert!(log.contains("prefs migration: v0->flat v1"), "log was: {log}");
         assert_eq!(read_prefs(&td.path), p, "second read of v1 is stable");
     }
 
     #[test]
-    fn envelope_roundtrip_and_flat_rpc_serialization() {
+    fn flat_v1_roundtrip_and_rpc_serialization() {
         let td = TempDir::new("envelope-roundtrip");
         let p = Prefs {
             media: false,
@@ -538,20 +550,20 @@ mod tests {
         write_prefs(&td.path, &p).unwrap();
         let stored = read_raw(&td);
         let root = stored.as_object().unwrap();
-        assert_eq!(root.len(), 2, "canonical envelope has only two top keys");
+        assert_eq!(root.len(), 11, "flat v1 stores schemaVersion plus the ten preference keys");
         assert_eq!(root["schemaVersion"], json!(PREFS_SCHEMA_VERSION));
-        assert!(root["data"].is_object());
+        assert!(root.get("data").is_none(), "canonical storage is flat, not an envelope");
         assert_eq!(
-            stored["data"]["disabled_scripts"],
+            stored["disabled_scripts"],
             json!([]),
             "explicit empty disabled list must be stored, not skipped"
         );
-        assert_eq!(stored["data"]["saveDir"], json!("D:\\Media\\R&D 测试"));
-        assert_eq!(stored["data"]["parseApi"], json!("https://parse.example.invalid/v1"));
-        assert_eq!(stored["data"]["skippedVersion"], json!("2.2.8-test"));
+        assert_eq!(stored["saveDir"], json!("D:\\Media\\R&D 测试"));
+        assert_eq!(stored["parseApi"], json!("https://parse.example.invalid/v1"));
+        assert_eq!(stored["skippedVersion"], json!("2.2.8-test"));
         assert_eq!(read_prefs(&td.path), p, "empty list survives roundtrip");
 
-        // Outward RPC / init-script serialization stays flat (no envelope wrapper).
+        // Outward RPC / init-script serialization stays flat (no schemaVersion field).
         let flat = serde_json::to_value(&p).unwrap();
         assert!(flat.get("schemaVersion").is_none());
         assert!(flat.get("data").is_none());
@@ -560,23 +572,23 @@ mod tests {
         assert_eq!(flat["parseApi"], json!("https://parse.example.invalid/v1"));
         assert_eq!(flat["skippedVersion"], json!("2.2.8-test"));
 
-        // Updating a field keeps the envelope and all other values.
+        // Updating a field keeps flat v1 and all other values.
         let mut p2 = p.clone();
         p2.music = false;
         p2.disabled_scripts = vec!["custom.js".to_string()];
         write_prefs(&td.path, &p2).unwrap();
         let stored2 = read_raw(&td);
         assert_eq!(stored2["schemaVersion"], json!(1));
-        assert_eq!(stored2["data"]["disabled_scripts"], json!(["custom.js"]));
+        assert_eq!(stored2["disabled_scripts"], json!(["custom.js"]));
         assert_eq!(read_prefs(&td.path), p2);
 
         // Options that are None remain None and are omitted from stored data.
         let defaults = Prefs::default();
         write_prefs(&td.path, &defaults).unwrap();
         let stored_defaults = read_raw(&td);
-        assert!(stored_defaults["data"].get("saveDir").is_none());
-        assert!(stored_defaults["data"].get("parseApi").is_none());
-        assert!(stored_defaults["data"].get("skippedVersion").is_none());
+        assert!(stored_defaults.get("saveDir").is_none());
+        assert!(stored_defaults.get("parseApi").is_none());
+        assert!(stored_defaults.get("skippedVersion").is_none());
         assert_eq!(read_prefs(&td.path), defaults);
     }
 
@@ -614,25 +626,25 @@ mod tests {
         );
         let stored = read_raw(&td);
         assert_eq!(stored["schemaVersion"], json!(1));
-        assert_eq!(stored["data"]["media"], json!(true));
-        assert_eq!(stored["data"]["music"], json!(false));
-        assert_eq!(stored["data"]["cover"], json!(true));
-        assert_eq!(stored["data"]["avatar"], json!(true));
+        assert_eq!(stored["media"], json!(true));
+        assert_eq!(stored["music"], json!(false));
+        assert_eq!(stored["cover"], json!(true));
+        assert_eq!(stored["avatar"], json!(true));
         assert_eq!(
-            stored["data"]["parseApi"],
+            stored["parseApi"],
             json!("https://ok.example.invalid/parse")
         );
-        assert!(stored["data"].get("saveDir").is_none());
-        assert!(stored["data"].get("skippedVersion").is_none());
-        assert_eq!(stored["data"]["disabled_scripts"], json!(default_scripts()));
+        assert!(stored.get("saveDir").is_none());
+        assert!(stored.get("skippedVersion").is_none());
+        assert_eq!(stored["disabled_scripts"], json!(default_scripts()));
         assert_eq!(
-            stored["data"]["unknownX"],
+            stored["unknownX"],
             json!({"keep": true}),
             "unknown field survives sanitizing migration"
         );
 
-        // v1 envelope with several bad fields: valid siblings survive, read is
-        // non-destructive, and the next explicit save persists sanitized values.
+        // Legacy v1 envelope with several bad fields: valid siblings survive and
+        // reading migrates it to downgrade-compatible flat v1 with sanitized values.
         let v1 = json!({
             "schemaVersion": 1,
             "data": {
@@ -648,13 +660,13 @@ mod tests {
             }
         });
         write_raw(&td, &v1);
-        let raw_before = fs::read_to_string(prefs_path(&td.path)).unwrap();
         let p1 = read_prefs(&td.path);
-        assert_eq!(
-            fs::read_to_string(prefs_path(&td.path)).unwrap(),
-            raw_before,
-            "reading a v1 envelope must not rewrite it"
-        );
+        let migrated = read_raw(&td);
+        assert_eq!(migrated["schemaVersion"], json!(1));
+        assert!(migrated.get("data").is_none(), "envelope migrates to flat v1");
+        assert_eq!(migrated["media"], json!(false));
+        assert_eq!(migrated["avatar"], json!(true));
+        assert_eq!(migrated["futureField"], json!({"nested": [1, 2, 3]}));
         assert!(!p1.media);
         assert!(p1.music);
         assert!(!p1.cover, "bad cover falls back to default");
@@ -667,14 +679,14 @@ mod tests {
         updated.cover = true;
         write_prefs(&td.path, &updated).unwrap();
         let stored1 = read_raw(&td);
-        assert_eq!(stored1["data"]["cover"], json!(true));
-        assert_eq!(stored1["data"]["media"], json!(false));
-        assert_eq!(stored1["data"]["avatar"], json!(true));
-        assert_eq!(stored1["data"]["skippedVersion"], json!("2.2.8"));
-        assert_eq!(stored1["data"]["disabled_scripts"], json!([]));
-        assert!(stored1["data"].get("parseApi").is_none());
+        assert_eq!(stored1["cover"], json!(true));
+        assert_eq!(stored1["media"], json!(false));
+        assert_eq!(stored1["avatar"], json!(true));
+        assert_eq!(stored1["skippedVersion"], json!("2.2.8"));
+        assert_eq!(stored1["disabled_scripts"], json!([]));
+        assert!(stored1.get("parseApi").is_none());
         assert_eq!(
-            stored1["data"]["futureField"],
+            stored1["futureField"],
             json!({"nested": [1, 2, 3]})
         );
     }
@@ -693,9 +705,9 @@ mod tests {
         let mut p = read_prefs(&td.path);
         assert!(!p.media && !p.music);
         let stored = read_raw(&td);
-        assert_eq!(stored["data"]["futureFlag"], json!({"nested": [1, 2, 3]}));
-        assert_eq!(stored["data"]["anotherUnknown"], json!("keep-me"));
-        assert_eq!(stored["data"]["nullUnknown"], json!(null));
+        assert_eq!(stored["futureFlag"], json!({"nested": [1, 2, 3]}));
+        assert_eq!(stored["anotherUnknown"], json!("keep-me"));
+        assert_eq!(stored["nullUnknown"], json!(null));
 
         p.music = true;
         p.cover = true;
@@ -703,13 +715,13 @@ mod tests {
         write_prefs(&td.path, &p).unwrap();
         let stored2 = read_raw(&td);
         assert_eq!(stored2["schemaVersion"], json!(1));
-        assert!(!stored2["data"]["media"].as_bool().unwrap());
-        assert_eq!(stored2["data"]["music"], json!(true));
-        assert_eq!(stored2["data"]["cover"], json!(true));
-        assert_eq!(stored2["data"]["disabled_scripts"], json!(["custom.js"]));
-        assert_eq!(stored2["data"]["futureFlag"], json!({"nested": [1, 2, 3]}));
-        assert_eq!(stored2["data"]["anotherUnknown"], json!("keep-me"));
-        assert_eq!(stored2["data"]["nullUnknown"], json!(null));
+        assert!(!stored2["media"].as_bool().unwrap());
+        assert_eq!(stored2["music"], json!(true));
+        assert_eq!(stored2["cover"], json!(true));
+        assert_eq!(stored2["disabled_scripts"], json!(["custom.js"]));
+        assert_eq!(stored2["futureFlag"], json!({"nested": [1, 2, 3]}));
+        assert_eq!(stored2["anotherUnknown"], json!("keep-me"));
+        assert_eq!(stored2["nullUnknown"], json!(null));
         assert_eq!(read_prefs(&td.path), p);
 
         // Unknown top-level envelope fields are preserved too.
@@ -729,10 +741,41 @@ mod tests {
         let stored3 = read_raw(&td);
         assert_eq!(stored3["schemaVersion"], json!(1));
         assert_eq!(stored3["topFuture"], json!({"protocol": 2}));
-        assert_eq!(stored3["data"]["futureFlag"], json!([true, "yes"]));
-        assert_eq!(stored3["data"]["media"], json!(true));
-        assert_eq!(stored3["data"]["music"], json!(false));
-        assert_eq!(stored3["data"]["skippedVersion"], json!("2.2.8"));
+        assert_eq!(stored3["futureFlag"], json!([true, "yes"]));
+        assert_eq!(stored3["media"], json!(true));
+        assert_eq!(stored3["music"], json!(false));
+        assert_eq!(stored3["skippedVersion"], json!("2.2.8"));
         assert_eq!(read_prefs(&td.path), p2);
+    }
+
+    #[test]
+    fn flat_v1_is_readable_by_the_old_struct_and_future_versions_are_not_overwritten() {
+        let td = TempDir::new("downgrade-compatible");
+        let p = Prefs {
+            media: false,
+            music: true,
+            cover: true,
+            disabled_scripts: vec![],
+            save_dir: Some("D:\\Media\\兼容测试".to_string()),
+            ..Prefs::default()
+        };
+        write_prefs(&td.path, &p).unwrap();
+        let raw = fs::read_to_string(prefs_path(&td.path)).unwrap();
+        let stored: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(stored["schemaVersion"], json!(1));
+        assert!(stored.get("data").is_none());
+        // v2.2.7 uses the plain Prefs struct without denying unknown fields.
+        let old_reader: Prefs = serde_json::from_str(&raw).unwrap();
+        assert_eq!(old_reader, p);
+
+        let future = json!({"schemaVersion": 99, "media": false, "futureOnly": true});
+        write_raw(&td, &future);
+        let before = fs::read_to_string(prefs_path(&td.path)).unwrap();
+        assert_eq!(read_prefs(&td.path), Prefs::default());
+        assert_eq!(
+            fs::read_to_string(prefs_path(&td.path)).unwrap(),
+            before,
+            "unknown future schema must be left untouched on read"
+        );
     }
 }

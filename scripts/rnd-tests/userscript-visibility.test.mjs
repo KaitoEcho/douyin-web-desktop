@@ -31,9 +31,8 @@ function setCardTop(card, top) {
 
 test('real geometry: slide-in sliver does not click; settled card clicks once; slide-out confirms and never clicks again', () => {
   const env = createLiveSkipEnv(U, { mode: 'click' });
-  const { obj, liveCard, liveSpan, skipLiveCalls, clock } = env;
+  const { obj, liveCard, skipLiveCalls, clock } = env;
   setCardTop(liveCard, 917); // only 79px visible while entering, old predicate says visible
-  assert.equal(obj.findVisibleLiveContainer(), null, '8.5% visible slide-in is not a ready live card');
 
   obj.mainLoop();
   assert.equal(skipLiveCalls.length, 0, 'must not click during slide-in animation');
@@ -41,13 +40,11 @@ test('real geometry: slide-in sliver does not click; settled card clicks once; s
 
   clock.advance(300);
   setCardTop(liveCard, 552); // about 48% visible, still animating
-  assert.equal(obj.findVisibleLiveContainer(), null, 'half-visible animation frame is not ready');
   obj.mainLoop();
   assert.equal(skipLiveCalls.length, 0);
 
   clock.advance(300);
   setCardTop(liveCard, 56); // settled fully inside viewport, as observed in real runtime
-  assert.equal(obj.findVisibleLiveContainer(), liveCard);
   obj.mainLoop();
   assert.equal(skipLiveCalls.length, 1, 'settled card triggers exactly one native click');
   assert.equal(skipLiveCalls[0].quiet, false);
@@ -57,14 +54,12 @@ test('real geometry: slide-in sliver does not click; settled card clicks once; s
 
   clock.advance(300);
   setCardTop(liveCard, -88); // leaving: 841/929 = 90.5% still visible
-  assert.equal(obj.findVisibleLiveContainer(), liveCard);
   obj.mainLoop();
   assert.equal(skipLiveCalls.length, 1, 'inside confirmation window no duplicate click');
   assert.equal(obj.liveSkip.pending, true);
 
   clock.advance(300);
   setCardTop(liveCard, -739); // mostly off-screen: 190/929 = 20.5%
-  assert.equal(obj.findVisibleLiveContainer(), null, 'departed card must no longer be considered visible');
   obj.mainLoop();
   assert.equal(obj.statsTracker.count('skipLiveCount'), 1, 'departure confirms the prior click once');
   assert.equal(obj.liveSkip.pending, false);
@@ -74,13 +69,11 @@ test('real geometry: slide-in sliver does not click; settled card clicks once; s
   // waited 1s and clicked again, advancing a normal video. It must never happen.
   clock.advance(300);
   setCardTop(liveCard, -885);
-  assert.equal(obj.findVisibleLiveContainer(), null, '44px remnant is not a live card');
   obj.mainLoop();
   clock.advance(1000);
   obj.mainLoop();
   assert.equal(skipLiveCalls.length, 1, 'no third click on the normal video after live left');
   assert.equal(obj.statsTracker.count('skipLiveCount'), 1, 'no duplicate success count');
-  assert.ok(liveSpan);
 });
 
 test('real geometry: same DOM node reused for a consecutive live card is skipped again after content signature changes', () => {

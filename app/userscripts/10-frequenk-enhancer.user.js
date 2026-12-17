@@ -25,9 +25,6 @@
 // (commit 8c2ad86f8f9d8e9accbf2c1c891d64cd23778feb, GPL-3.0) for Douyin Web Desktop v2.2.7; desktop changes remain GPL-3.0.
 // Desktop patch 2026-12-17: live-preview skip prefers the visible native next-video button, confirms the card changed
 // or disappeared before counting, allows bounded retries per card/content signature, and falls back to ArrowDown.
-// Isolated R&D stability patch 2026-12-17 (GPL-3.0): keep the 6.3 desktop baseline above intact; route ad-marked live
-// cards through a separate controlled skip path, widen live detection only inside feed-live, and verify resolution
-// changes with bounded retry/backoff and downgrade on media failure. No new network endpoints, grants, or storage keys.
 
 (() => {
   if (window.top !== window.self) return;
@@ -1379,24 +1376,6 @@
         return "";
       this.clearSkipCheck();
       // 抖音推荐流的直播预告卡不响应脚本合成的 ArrowDown；点页面自己的下一条按钮才能切走。
-      const nextButton = Array.from(document.querySelectorAll("[data-e2e='video-switch-next-arrow']")).find((el) => isElementInViewport(el) && !el.disabled && el.getAttribute("aria-disabled") !== "true");
-      if (nextButton) {
-        nextButton.click();
-        return "click";
-      }
-      this.sendKeyEvent("ArrowDown");
-      return "keydown";
-    }
-    skipAdCard(reason, quiet = false) {
-      // 直播广告独立走原生下一条优先的受控路径；不触碰 v2.2.7 的 liveSkip 租约与统计。
-      const tip = `\u8DF3\u8FC7\u89C6\u9891\uFF0C\u539F\u56E0\uFF1A${reason}`;
-      if (reason && !quiet) {
-        this.notificationManager.showMessage(tip);
-      }
-      console.log(tip);
-      if (!document.body)
-        return "";
-      this.clearSkipCheck();
       const nextButton = Array.from(document.querySelectorAll("[data-e2e='video-switch-next-arrow']")).find((el) => isElementInViewport(el) && !el.disabled && el.getAttribute("aria-disabled") !== "true");
       if (nextButton) {
         nextButton.click();
@@ -3381,18 +3360,6 @@
     { key: "blockAIDeclared", text: "\u5185\u5BB9\u7531AI\u751F\u6210", reason: "\u4F5C\u8005\u58F0\u660E\u7684 AI \u751F\u6210\u5185\u5BB9" },
     { key: "blockShopping", selector: SELECTORS.shoppingAnchor, reason: "\u8D2D\u7269\u6807\u7B7E" }
   ];
-  // 推荐流画质的有限状态参数。点击不等于生效：看到新媒体源且 selected 稳定保持才锁定；
-  // 超时先短退避、第二次超时后冷却 30 秒；同视频同档建立媒体基线后再重建 2 次或
-  // 已武装的 video error（2/3/4）即拉黑该档并尝试下一兼容档。
-  var QUALITY_VERIFY_TIMEOUT_MS = 1500;
-  var QUALITY_VERIFY_CONFIRM_MS = 250;
-  var QUALITY_COOLDOWN_MS = 30000;
-  var QUALITY_RETRY_BACKOFF_MS = 1000;
-  var QUALITY_MAX_REBUILDS = 2;
-  var QUALITY_MAX_PROBE_ATTEMPTS = 3;
-  var QUALITY_MAX_CONFIRM_TIMEOUTS = 3;
-  var QUALITY_TARGET_WAIT_MS = 1500;
-  var QUALITY_MAX_FAILURE_HISTORY = 16;
   var VideoDetectionStrategies = class {
     constructor(config, videoController, notificationManager, statsTracker = null) {
       this.config = config;
@@ -3401,241 +3368,10 @@
       this.statsTracker = statsTracker;
       this.resolutionSkipped = false;
       this.officialContentHandled = false;
-      // 按视频键保留失败档位（有界 FIFO）；切回同一视频也不会再次升到已知坏档。
-      this.resolutionFailures = /* @__PURE__ */ new Map();
-      this.resolutionVideoBound = null;
-      this.resolutionErrorHandler = (event) => {
-        const state = this.resolutionState;
-        if (!state) {
-          return;
-        }
-        const target = event && (event.target || event.currentTarget) || this.resolutionVideoBound;
-        const errorCode = Number(target && target.error && target.error.code || (event && event.errorCode) || 0);
-        if (errorCode === 1) {
-          // ABORTED 可由主动释放 src 产生，明确忽略并清掉之前尚未消费的 pending。
-          state.errorPending = false;
-          state.errorPendingCode = 0;
-          return;
-        }
-        const active = state.phase === "probing" || state.phase === "verifying" || state.phase === "locked" || state.phase === "observing";
-        if (state.armed && active) {
-          state.errorPending = true;
-          state.errorPendingCode = errorCode;
-        }
-      };
-      this.resolutionState = this.createResolutionState();
     }
     reset() {
       this.resolutionSkipped = false;
       this.officialContentHandled = false;
-      this.resetResolutionState();
-    }
-    createResolutionState() {
-      return {
-        phase: "idle",
-        container: null,
-        videoKey: "",
-        mode: "",
-        configuredTarget: "",
-        targetLabel: "",
-        attempts: 0,
-        timeouts: 0,
-        clickedAt: 0,
-        deadlineAt: 0,
-        verifyingAt: 0,
-        retryAt: 0,
-        rebuilds: 0,
-        trackedVideo: null,
-        probedVideo: null,
-        lastSource: "",
-        armed: false,
-        probeDispatched: false,
-        errorPending: false,
-        errorPendingCode: 0,
-        targetMissingAt: null,
-        // 仅 4K 确认后按旧行为关闭 autoHighRes；本视频仍监控并允许降档，新视频即恢复开关语义。
-        autoSessionActive: false,
-        cooldownNoticeKey: "",
-        exhaustedNotified: false,
-        lastFailureReason: ""
-      };
-    }
-    detachResolutionVideo() {
-      const videoEl = this.resolutionVideoBound;
-      if (videoEl && typeof videoEl.removeEventListener === "function") {
-        videoEl.removeEventListener("error", this.resolutionErrorHandler);
-      }
-      this.resolutionVideoBound = null;
-    }
-    resetResolutionState() {
-      this.detachResolutionVideo();
-      this.resolutionState = this.createResolutionState();
-    }
-    handleManualAutoHighResToggle(enabled) {
-      // 只由公共 gear API 的显式操作调用。内部 4K 确认只 config.setEnabled，不走这里，
-      // 因而内部自动关闭仍可监控降档；用户手动 true/false 都会取消会话豁免并重建状态。
-      const state = this.resolutionState;
-      if (state.mode === "auto" || state.autoSessionActive) {
-        this.resetResolutionState();
-      }
-    }
-    bindResolutionVideo(videoEl) {
-      if (this.resolutionVideoBound === videoEl) {
-        return;
-      }
-      this.detachResolutionVideo();
-      this.resolutionVideoBound = videoEl || null;
-      if (videoEl && typeof videoEl.addEventListener === "function") {
-        videoEl.addEventListener("error", this.resolutionErrorHandler);
-      }
-    }
-    getResolutionVideoSource(videoEl) {
-      if (!videoEl) {
-        return "";
-      }
-      return String(videoEl.currentSrc || videoEl.src || (typeof videoEl.getAttribute === "function" ? videoEl.getAttribute("src") : "") || "");
-    }
-    getFailedResolutionTiers(videoKey) {
-      return this.resolutionFailures.get(videoKey) || /* @__PURE__ */ new Set();
-    }
-    rememberResolutionFailure(videoKey, label) {
-      let failed = this.resolutionFailures.get(videoKey);
-      if (failed) {
-        this.resolutionFailures.delete(videoKey);
-      } else {
-        failed = /* @__PURE__ */ new Set();
-      }
-      failed.add(label);
-      this.resolutionFailures.set(videoKey, failed);
-      while (this.resolutionFailures.size > QUALITY_MAX_FAILURE_HISTORY) {
-        this.resolutionFailures.delete(this.resolutionFailures.keys().next().value);
-      }
-    }
-    getResolutionOptions(container) {
-      const priorityOrder = ["4K", "2K", "1080P", "720P", "540P", "\u667A\u80FD"];
-      return Array.from(container.querySelectorAll(SELECTORS.resolutionOptions)).map((el) => {
-        const text = el.textContent.trim().toUpperCase();
-        return {
-          element: el,
-          text,
-          priority: priorityOrder.findIndex((p) => text.includes(p))
-        };
-      }).filter((opt) => opt.priority !== -1).sort((a, b) => a.priority - b.priority);
-    }
-    releaseResolutionVideo(videoEl) {
-      // 切档前释放旧解码源，避免旧 src 与新档位重建竞争。只操作现有 <video>，不发请求。
-      if (!videoEl) {
-        return;
-      }
-      if (typeof videoEl.pause === "function") {
-        videoEl.pause();
-      }
-      if (typeof videoEl.removeAttribute === "function") {
-        videoEl.removeAttribute("src");
-      } else if ("src" in videoEl) {
-        videoEl.src = "";
-      }
-      if (typeof videoEl.load === "function") {
-        videoEl.load();
-      }
-    }
-    backoffResolutionProbe(state, now, targetLabel) {
-      state.timeouts++;
-      const circuitOpen = state.timeouts >= QUALITY_MAX_CONFIRM_TIMEOUTS || state.attempts >= QUALITY_MAX_PROBE_ATTEMPTS;
-      if (circuitOpen) {
-        // 熔断：本视频/档位不再主动 pause/removeAttribute/load/click，避免永久无效的原生档位无限循环。
-        const hadTrustedMedia = state.armed === true;
-        const trackedVideo = state.trackedVideo || state.probedVideo;
-        state.lastFailureReason = "confirmation-timeout";
-        state.probeDispatched = false;
-        state.probedVideo = null;
-        state.rebuilds = 0;
-        state.errorPending = false;
-        state.errorPendingCode = 0;
-        state.verifyingAt = 0;
-        state.retryAt = Number.POSITIVE_INFINITY;
-        state.targetMissingAt = null;
-        if (state.mode === "auto") {
-          // 仅观察：若熔断时仍有已武装媒体，只保留其 error 监听，真实 2/3/4 错误仍可安全降档；
-          // 没有可信媒体时只停手，绝不把清源带来的空 src/ABORTED 噪声当降档依据。
-          state.phase = "observing";
-          state.trackedVideo = trackedVideo;
-          if (!hadTrustedMedia) {
-            state.armed = false;
-            state.lastSource = "";
-          }
-          if (!state.exhaustedNotified) {
-            state.exhaustedNotified = true;
-            this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: \u591A\u6B21\u672A\u80FD\u786E\u8BA4 ${targetLabel} \u751F\u6548\uFF0C\u5DF2\u505C\u6B62\u81EA\u52A8\u5207\u6362\u5E76\u4FDD\u7559\u5F53\u524D\u64AD\u653E`);
-          }
-          return true;
-        }
-        state.phase = "exhausted";
-        state.armed = false;
-        state.trackedVideo = null;
-        state.lastSource = "";
-        if (!this.resolutionSkipped) {
-          this.videoController.skip(`\u{1F4FA} \u5206\u8FA8\u7387\u7B5B\u9009\uFF1A\u591A\u6B21\u672A\u80FD\u786E\u8BA4 ${targetLabel} \u751F\u6548`);
-          this.resolutionSkipped = true;
-        }
-        return true;
-      }
-      state.phase = "idle";
-      state.retryAt = now + (state.timeouts >= 2 ? QUALITY_COOLDOWN_MS : QUALITY_RETRY_BACKOFF_MS);
-      state.probeDispatched = false;
-      state.probedVideo = null;
-      state.trackedVideo = null;
-      state.lastSource = "";
-      state.armed = false;
-      state.rebuilds = 0;
-      state.errorPending = false;
-      state.errorPendingCode = 0;
-      state.targetMissingAt = null;
-      state.verifyingAt = 0;
-      if (state.timeouts >= 2 && state.cooldownNoticeKey !== targetLabel) {
-        state.cooldownNoticeKey = targetLabel;
-        this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: ${targetLabel} \u5C1A\u672A\u786E\u8BA4\u751F\u6548\uFF0C\u5DF2\u51B7\u5374 30 \u79D2`);
-      }
-      return true;
-    }
-    probeResolutionOption(state, videoEl, option, now) {
-      state.phase = "probing";
-      state.targetLabel = option.text;
-      state.attempts++;
-      state.clickedAt = now;
-      state.deadlineAt = now + QUALITY_VERIFY_TIMEOUT_MS;
-      state.verifyingAt = 0;
-      state.rebuilds = 0;
-      state.errorPending = false;
-      state.errorPendingCode = 0;
-      state.armed = false;
-      state.probeDispatched = true;
-      state.targetMissingAt = null;
-      state.probedVideo = videoEl || null;
-      state.trackedVideo = videoEl || null;
-      state.lastSource = "";
-      // 先释放旧 src，再向原生档位项发出一次点击；下一 tick 只读观察，不连续点。
-      this.releaseResolutionVideo(videoEl);
-      option.element.click();
-      return true;
-    }
-    lockResolutionTier(state, mode, targetLabel, now) {
-      state.phase = "locked";
-      state.targetLabel = targetLabel;
-      state.verifyingAt = now;
-      state.errorPending = false;
-      this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u786E\u8BA4 ${targetLabel} \u6863\u4F4D\u751F\u6548`);
-      if (mode === "auto" && targetLabel.includes("4K") && !state.autoSessionActive) {
-        if (this.config.isEnabled("autoHighRes")) {
-          this.config.setEnabled("autoHighRes", false);
-          if (typeof UIManager !== "undefined" && typeof UIManager.updateToggleButtons === "function") {
-            UIManager.updateToggleButtons("auto-high-resolution-button", false);
-          }
-          state.autoSessionActive = true;
-          this.notificationManager.showMessage("\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u9501\u5B9A4K\uFF0C\u81EA\u52A8\u5207\u6362\u5DF2\u5173\u95ED");
-        }
-      }
-      return false;
     }
     checkOfficialContent(container) {
       if (this.officialContentHandled)
@@ -3729,277 +3465,50 @@
       return false;
     }
     checkResolution(container) {
-      const onlyEnabled = this.config.isEnabled("onlyResolution");
-      const autoEnabled = this.config.isEnabled("autoHighRes");
-      const previous = this.resolutionState;
-      // 4K 锁定后按旧行为关闭开关，但仍完成本视频的故障降级；换视频时 reset() 清掉会话豁免。
-      const resumeAutoSession = !onlyEnabled && !autoEnabled && previous.autoSessionActive === true;
-      if (!onlyEnabled && !autoEnabled && !resumeAutoSession) {
-        if (previous.container || this.resolutionVideoBound) {
-          this.resetResolutionState();
-        }
+      if (!this.config.isEnabled("autoHighRes") && !this.config.isEnabled("onlyResolution"))
         return false;
-      }
-      const mode = onlyEnabled ? "only" : "auto";
-      const videoEl = container.querySelector(SELECTORS.videoElement);
-      const videoKey = getVideoIdentity(container, videoEl);
-      if (!videoKey) {
-        return false;
-      }
-      let state = this.resolutionState;
-      const configuredTarget = onlyEnabled ? this.config.get("onlyResolution").resolution.toUpperCase() : "";
-      if (state.container !== container || state.videoKey !== videoKey || state.mode !== mode || (mode === "only" && state.configuredTarget !== configuredTarget)) {
-        this.resetResolutionState();
-        state = this.resolutionState;
-        state.container = container;
-        state.videoKey = videoKey;
-        state.mode = mode;
-        state.configuredTarget = configuredTarget;
-      }
-      this.bindResolutionVideo(videoEl);
-      const now = performance.now();
-      const options = this.getResolutionOptions(container);
-      let failed = this.getFailedResolutionTiers(videoKey);
-      if (state.phase === "probing" || state.phase === "verifying" || state.phase === "locked" || state.phase === "observing") {
-        if (state.phase === "observing") {
-          if (videoEl && state.trackedVideo && videoEl !== state.trackedVideo) {
-            // 终态不主动动媒体；若播放器自己换了元素，只重置观察基线，不继承旧元素的 pending。
-            state.armed = false;
-            state.trackedVideo = videoEl;
-            state.lastSource = "";
-            state.errorPending = false;
-            state.errorPendingCode = 0;
-          }
-          if (!videoEl && state.armed) {
-            state.armed = false;
-            state.lastSource = "";
-            state.errorPending = false;
-            state.errorPendingCode = 0;
-          }
-          if (!state.armed && videoEl && state.trackedVideo === videoEl) {
-            const lateSource = this.getResolutionVideoSource(videoEl);
-            if (lateSource) {
-              // 被动观察：只有播放器自行发布了非空媒体源才武装；空 src 下的释放噪声永不触发失败。
-              state.armed = true;
-              state.lastSource = lateSource;
-              state.rebuilds = 0;
-              state.errorPending = false;
-              state.errorPendingCode = 0;
-            }
-          }
-        }
-        if (state.probeDispatched) {
-          const wasArmed = state.armed;
-          if (videoEl && state.trackedVideo !== videoEl) {
-            // 首次出现的新实例只是本档的媒体基线；之后每次换元素才计一次重建。
-            if (wasArmed) {
-              state.rebuilds++;
-            }
-            state.trackedVideo = videoEl;
-            state.lastSource = this.getResolutionVideoSource(videoEl);
-            state.armed = true;
-            state.errorPending = false;
-            if (!wasArmed && state.phase === "verifying") {
-              state.verifyingAt = now;
-            }
-          } else if (videoEl && state.armed) {
-            const source = this.getResolutionVideoSource(videoEl);
-            if (source && !state.lastSource) {
-              state.lastSource = source;
-              if (state.phase === "verifying") {
-                state.verifyingAt = now;
-              }
-            } else if (source && source !== state.lastSource) {
-              state.lastSource = source;
-              state.rebuilds++;
-            }
-          } else if (videoEl && !state.armed) {
-            const source = this.getResolutionVideoSource(videoEl);
-            if (source) {
-              // 切档后首次拿到新媒体源只建立基线；随后同视频同档再重建 2 次才降档。
-              state.rebuilds = 0;
-              state.trackedVideo = videoEl;
-              state.lastSource = source;
-              state.armed = true;
-              state.errorPending = false;
-              if (state.phase === "verifying") {
-                state.verifyingAt = now;
-              }
-            }
-          }
-        }
-        let failureReason = "";
-        if (state.armed) {
-          const mediaError = videoEl && videoEl.error;
-          const errorCode = Number(mediaError && mediaError.code) || 0;
-          if (mediaError && errorCode !== 1) {
-            failureReason = errorCode === 3 ? "decode-error" : errorCode === 4 ? "src-error" : `video-error${errorCode ? `:${errorCode}` : ""}`;
-          } else if (mediaError && errorCode === 1) {
-            // 即使监听曾设置 pending，读取到 ABORTED 也必须忽略并清除，不能落入泛化 video-error。
-            state.errorPending = false;
-            state.errorPendingCode = 0;
-          } else if (state.errorPending && state.errorPendingCode !== 1) {
-            failureReason = "video-error";
-          }
-        } else {
-          state.errorPending = false;
-          state.errorPendingCode = 0;
-        }
-        if (!failureReason && state.rebuilds >= QUALITY_MAX_REBUILDS) {
-          failureReason = "rebuild-limit";
-        }
-        if (failureReason) {
-          const failedLabel = state.targetLabel;
-          if (failedLabel) {
-            this.rememberResolutionFailure(videoKey, failedLabel);
-            failed = this.getFailedResolutionTiers(videoKey);
-            console.warn("[enhancer][resolution]", { videoKey, failedTier: failedLabel, reason: failureReason, rebuilds: state.rebuilds, failedTiers: Array.from(failed) });
-          }
-          state.lastFailureReason = failureReason;
-          state.phase = "idle";
-          state.probeDispatched = false;
-          state.probedVideo = null;
-          state.trackedVideo = null;
-          state.lastSource = "";
-          state.armed = false;
-          state.rebuilds = 0;
-          state.errorPending = false;
-          state.errorPendingCode = 0;
-          state.targetMissingAt = null;
-          state.timeouts = 0;
-          state.retryAt = 0;
-          state.cooldownNoticeKey = "";
-          state.exhaustedNotified = false;
-          state.targetLabel = "";
-          state.attempts = 0;
-          if (mode === "only" && failedLabel && failedLabel.includes(configuredTarget)) {
-            if (!this.resolutionSkipped) {
-              this.videoController.skip(`\u{1F4FA} \u5206\u8FA8\u7387\u7B5B\u9009\uFF1A${configuredTarget} \u65E0\u6CD5\u64AD\u653E`);
-              this.resolutionSkipped = true;
-            }
-            state.phase = "exhausted";
-            return true;
-          }
-        }
-      }
-      if (state.phase === "observing") {
-        // 熔断后的终态：不再主动 pause/load/click；仅 armed 的真实同一媒体可继续触发上面的安全降级。
-        return true;
-      }
-      if (state.phase === "locked") {
-        const lockedOption = options.find((opt) => opt.text === state.targetLabel);
-        if (lockedOption && lockedOption.element.classList.contains("selected")) {
-          return false;
-        }
-        if (options.length > 0) {
-          // 档位指示回落：锁定失效，但不许每 tick 连点；走同一条退避预算。
-          return this.backoffResolutionProbe(state, now, state.targetLabel);
-        }
-        return false;
-      }
-      if (state.phase === "probing" || state.phase === "verifying") {
-        const targetOption = options.find((opt) => opt.text === state.targetLabel);
-        if (targetOption && targetOption.element.classList.contains("selected")) {
-          if (!state.armed || !state.lastSource) {
-            // 只有 selected 标记、尚无新媒体实例/源不算生效；继续等待，超时后按同一预算退避。
-            if (now >= state.deadlineAt) {
-              return this.backoffResolutionProbe(state, now, state.targetLabel);
-            }
-            return true;
-          }
-          if (state.phase === "probing") {
-            state.phase = "verifying";
-            state.verifyingAt = now;
-            return true;
-          }
-          if (now - state.verifyingAt >= QUALITY_VERIFY_CONFIRM_MS) {
-            return this.lockResolutionTier(state, mode, state.targetLabel, now);
-          }
-          return true;
-        }
-        if (state.phase === "verifying") {
-          if (state.attempts > 0) {
-            state.phase = "probing";
-          } else {
-            return this.backoffResolutionProbe(state, now, state.targetLabel);
-          }
-        }
-        if (now >= state.deadlineAt) {
-          return this.backoffResolutionProbe(state, now, state.targetLabel);
-        }
-        return true;
-      }
-      if (state.phase === "exhausted") {
-        return true;
-      }
-      if (now < state.retryAt) {
-        return true;
-      }
-      // autoHighRes 菜单尚未挂载时保持等待，不据此降档；onlyResolution 则在下面有界等待后按目标不存在处理。
-      if (options.length === 0 && mode !== "only") {
-        return false;
-      }
-      let targetOption = null;
-      if (mode === "only") {
-        const candidates = options.filter((opt) => opt.text.includes(configuredTarget));
-        if (candidates.length === 0) {
-          // 菜单为空或只有非目标项：给原生播放器 QUALITY_TARGET_WAIT_MS 挂载目标的窗口，之后照常过滤并跳出。
-          if (state.targetMissingAt === null) {
-            state.targetMissingAt = now;
-          }
-          if (now - state.targetMissingAt < QUALITY_TARGET_WAIT_MS) {
-            return true;
-          }
-          state.targetMissingAt = null;
+      const priorityOrder = ["4K", "2K", "1080P", "720P", "540P", "\u667A\u80FD"];
+      const options = Array.from(container.querySelectorAll(SELECTORS.resolutionOptions)).map((el) => {
+        const text = el.textContent.trim().toUpperCase();
+        return {
+          element: el,
+          text,
+          priority: priorityOrder.findIndex((p) => text.includes(p))
+        };
+      }).filter((opt) => opt.priority !== -1).sort((a, b) => a.priority - b.priority);
+      if (this.config.isEnabled("onlyResolution")) {
+        const targetResolution = this.config.get("onlyResolution").resolution.toUpperCase();
+        const hasTarget = options.some((opt) => opt.text.includes(targetResolution));
+        if (!hasTarget) {
           if (!this.resolutionSkipped) {
-            this.videoController.skip(`\u{1F4FA} \u5206\u8FA8\u7387\u7B5B\u9009\uFF1A\u975E ${configuredTarget} \u5206\u8FA8\u7387`);
+            this.videoController.skip(`\u{1F4FA} \u5206\u8FA8\u7387\u7B5B\u9009\uFF1A\u975E ${targetResolution} \u5206\u8FA8\u7387`);
             this.resolutionSkipped = true;
           }
-          state.phase = "exhausted";
           return true;
         }
-        targetOption = candidates.find((opt) => !failed.has(opt.text)) || null;
-        if (!targetOption) {
-          state.targetMissingAt = null;
-          if (!this.resolutionSkipped) {
-            this.videoController.skip(`\u{1F4FA} \u5206\u8FA8\u7387\u7B5B\u9009\uFF1A\u975E ${configuredTarget} \u5206\u8FA8\u7387`);
-            this.resolutionSkipped = true;
-          }
-          state.phase = "exhausted";
+        const targetOption = options.find((opt) => opt.text.includes(targetResolution));
+        if (targetOption && !targetOption.element.classList.contains("selected")) {
+          targetOption.element.click();
+          this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u5207\u6362\u81F3 ${targetResolution}`);
           return true;
         }
-      } else {
-        targetOption = options.find((opt) => !failed.has(opt.text)) || null;
-        if (!targetOption) {
-          state.phase = "exhausted";
-          if (!state.exhaustedNotified) {
-            state.exhaustedNotified = true;
-            this.notificationManager.showMessage("\u{1F4FA} \u5206\u8FA8\u7387: \u5F53\u524D\u89C6\u9891\u65E0\u517C\u5BB9\u6863\u4F4D\uFF0C\u5DF2\u505C\u6B62\u5207\u6362");
+        return false;
+      }
+      if (this.config.isEnabled("autoHighRes")) {
+        if (options.length > 0 && !options[0].element.classList.contains("selected")) {
+          const bestOption = options[0];
+          bestOption.element.click();
+          const resolutionText = bestOption.element.textContent.trim();
+          this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u5207\u6362\u81F3\u6700\u9AD8\u6863 ${resolutionText}`);
+          if (bestOption.text.includes("4K")) {
+            this.config.setEnabled("autoHighRes", false);
+            UIManager.updateToggleButtons("auto-high-resolution-button", false);
+            this.notificationManager.showMessage("\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u9501\u5B9A4K\uFF0C\u81EA\u52A8\u5207\u6362\u5DF2\u5173\u95ED");
           }
           return true;
         }
       }
-      state.targetLabel = targetOption.text;
-      state.targetMissingAt = null;
-      if (targetOption.element.classList.contains("selected")) {
-        // 当前已是目标档：不点击，仍需实际媒体源存在并稳定确认后才锁定（例如 4K 才关闭 autoHighRes）。
-        const currentSource = this.getResolutionVideoSource(videoEl);
-        state.phase = "verifying";
-        state.verifyingAt = now;
-        state.deadlineAt = now + QUALITY_VERIFY_TIMEOUT_MS;
-        // 复用 probeDispatched 作为“持续观察媒体实例”的闸门；这里没有发过点击。
-        state.probeDispatched = Boolean(videoEl);
-        state.probedVideo = videoEl || null;
-        state.trackedVideo = videoEl || null;
-        state.lastSource = currentSource;
-        state.armed = Boolean(videoEl && currentSource);
-        state.rebuilds = 0;
-        state.errorPending = false;
-        state.errorPendingCode = 0;
-        state.retryAt = 0;
-        return true;
-      }
-      return this.probeResolutionOption(state, videoEl, targetOption, now);
+      return false;
     }
   };
 
@@ -4025,7 +3534,6 @@
       this.isCurrentlySkipping = false;
       this.currentLiveContainer = null;
       this.liveSkip = { container: null, signature: "", attempts: 0, pending: false, actionAt: 0, stalled: false };
-      this.liveAdSkip = { container: null, signature: "", attempts: 0, pending: false, actionAt: 0, stalled: false, counted: false };
       this.currentSpeedDuration = null;
       this.currentSpeedMode = this.config.get("speedMode").mode;
       this.lastTickTime = Date.now();
@@ -4590,81 +4098,6 @@
             `;
       document.head.appendChild(style);
     }
-    findVisibleLiveContainer() {
-      // 主路径保留 6.3 桌面基线已验证的“可见内层入口文本 -> closest(feed-live)”逻辑。
-      const elementsWithText = Array.from(document.querySelectorAll("div,span")).filter((el) => el.textContent.includes("\u8FDB\u5165\u76F4\u64AD\u95F4"));
-      const innermostElements = elementsWithText.filter((el) => {
-        return !elementsWithText.some((otherEl) => el !== otherEl && el.contains(otherEl));
-      });
-      const liveContainers = innermostElements.filter((el) => isElementInViewport(el)).map((el) => el.closest(SELECTORS.liveCard)).filter(Boolean);
-      const candidates = new Set(liveContainers);
-      // 保守并集：只扩展已经是可见 feed-live 的卡片，要求其自身/后代存在直播图标、直播入口或入口提示。
-      // 不扫描任意 div 的 class/text；普通视频没有 feed-live 根节点，不会进入此分支。
-      for (const card of Array.from(document.querySelectorAll(SELECTORS.liveCard))) {
-        if (!isElementInViewport(card)) {
-          continue;
-        }
-        const marker = ".live-icon, a[data-e2e='live-slider']";
-        const hasOwnMarker = typeof card.matches === "function" && card.matches(marker);
-        const hasDescendantMarker = typeof card.querySelector === "function" && Boolean(card.querySelector(marker));
-        const hasEntryHint = String(card.textContent || "").includes("\u8FDB\u5165\u76F4\u64AD\u95F4");
-        if (hasOwnMarker || hasDescendantMarker || hasEntryHint) {
-          candidates.add(card);
-        }
-      }
-      // 直播卡滑入/滑出时只要露出几像素就会通过 isElementInViewport：
-      // 动画中过早点击会被页面吞掉；滑出后的残影又会被当成仍在直播，重试会误跳下一张普通视频。
-      // 只有卡片与视口交叠达到实质可见门槛才允许命中/继续 pending；滑出后自然触发离开确认。
-      const readyContainers = Array.from(candidates).filter((el) => isElementSubstantiallyInViewport(el));
-      return getBestVisibleElement(readyContainers);
-    }
-    resetLiveAdSkip() {
-      this.liveAdSkip = { container: null, signature: "", attempts: 0, pending: false, actionAt: 0, stalled: false, counted: false };
-    }
-    handleLiveAd(container) {
-      // 广告直播在普通 skipLive 之前单独判定。与 skipLive 状态机隔离，只记 skipAdCount。
-      if (!this.config.isEnabled("skipAd") || !container || !container.querySelector(SELECTORS.adIndicator)) {
-        this.resetLiveAdSkip();
-        return false;
-      }
-      let state = this.liveAdSkip;
-      const signature = this.liveSkipSignature(container);
-      if (state.container !== container || state.signature !== signature) {
-        this.liveAdSkip = { container, signature, attempts: 0, pending: false, actionAt: 0, stalled: false, counted: false };
-        state = this.liveAdSkip;
-      }
-      if (state.stalled) {
-        return true;
-      }
-      const now = performance.now();
-      if (state.pending) {
-        if (now - state.actionAt < 1000) {
-          return true;
-        }
-        if (state.attempts >= 3) {
-          state.pending = false;
-          state.stalled = true;
-          this.notificationManager.showMessage("\u26A0\uFE0F \u8DF3\u8FC7\u5E7F\u544A\u76F4\u64AD\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u64CD\u4F5C");
-          return true;
-        }
-      }
-      const quiet = state.attempts > 0;
-      const mode = this.videoController.skipAdCard("\u23ED\uFE0F \u81EA\u52A8\u8DF3\u8FC7: \u5E7F\u544A\u76F4\u64AD\u95F4", quiet);
-      state.attempts++;
-      state.actionAt = performance.now();
-      state.pending = !!mode;
-      if (mode && !state.counted) {
-        state.counted = true;
-        if (this.statsTracker) {
-          this.statsTracker.inc("skipAdCount", 1);
-        }
-      }
-      if (!state.pending && state.attempts >= 3) {
-        state.stalled = true;
-        this.notificationManager.showMessage("\u26A0\uFE0F \u8DF3\u8FC7\u5E7F\u544A\u76F4\u64AD\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u64CD\u4F5C");
-      }
-      return true;
-    }
     liveSkipSignature(container) {
       const text = String(container.innerText || container.textContent || "").replace(/\s+/g, " ").replace(/\d[\d.,+万亿]*/g, "#").trim();
       const media = Array.from(container.querySelectorAll("img,video")).map((el) => el.currentSrc || el.src || el.getAttribute("poster") || "").filter(Boolean).join("|");
@@ -4727,30 +4160,31 @@
       this.statsTracker.maybeRollOver().catch(() => {
       });
       this.uiManager.insertButtons();
-      const liveContainer = this.findVisibleLiveContainer();
+      const elementsWithText = Array.from(document.querySelectorAll("div,span")).filter((el) => el.textContent.includes("\u8FDB\u5165\u76F4\u64AD\u95F4"));
+      const innermostElements = elementsWithText.filter((el) => {
+        return !elementsWithText.some((otherEl) => el !== otherEl && el.contains(otherEl));
+      });
+      const liveContainers = innermostElements.filter((el) => isElementInViewport(el)).map((el) => el.closest(SELECTORS.liveCard)).filter((el) => el && isElementSubstantiallyInViewport(el));
+      const liveContainer = getBestVisibleElement(liveContainers);
       if (liveContainer) {
         if (liveContainer !== this.currentLiveContainer) {
           this.currentLiveContainer = liveContainer;
           this.isCurrentlySkipping = false;
         }
         this.lastVideoUrl = "\u76F4\u64AD";
-        if (this.handleLiveAd(liveContainer)) {
-          // 广告直播占用独立的受控重试预算；普通 liveSkip 的未确认 pending 直接丢弃，绝不串记 skipLiveCount。
-          this.resetLiveSkip(false);
-          this.isCurrentlySkipping = true;
-          return;
-        }
-        this.isCurrentlySkipping = false;
-        if (this.config.isEnabled("skipLive"))
+        if (this.config.isEnabled("skipLive")) {
           this.handleLiveSkip(liveContainer);
-        else
+        } else {
           this.resetLiveSkip(false);
+          if (!this.isCurrentlySkipping && this.strategies.checkAd(liveContainer)) {
+            this.isCurrentlySkipping = true;
+          }
+        }
         return;
       }
       this.currentLiveContainer = null;
       this.isCurrentlySkipping = false;
       this.resetLiveSkip();
-      this.resetLiveAdSkip();
       const activeContainers = document.querySelectorAll(SELECTORS.activeVideo);
       const activeContainer = getBestVisibleElement(activeContainers);
       if (!activeContainer) {
@@ -5363,10 +4797,6 @@
       patch[key] = state;
       enhancer.config.saveDefaultEnabledState(key, !!enabled);
       enhancer.config.applyButtonStatesToCurrentSession(patch);
-      if (key === "autoHighRes" && enhancer.strategies && typeof enhancer.strategies.handleManualAutoHighResToggle === "function") {
-        // 公共 gear 面板的显式操作优先于内部 4K 自动关闭会话：手动关闭后不再监控或降档。
-        enhancer.strategies.handleManualAutoHighResToggle(!!enabled);
-      }
       if (key === "speedMode") {
         document.dispatchEvent(new CustomEvent("douyin-speed-mode-updated"));
       }
