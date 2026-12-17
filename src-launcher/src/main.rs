@@ -19,9 +19,17 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
-use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{CreateSolidBrush, HBRUSH};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE,
+    DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWM_WINDOW_CORNER_PREFERENCE,
+};
+use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, GetMonitorInfoW, MonitorFromWindow, HBRUSH, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -31,6 +39,7 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
     SIGDN_FILESYSPATH,
@@ -66,6 +75,11 @@ fn trace(data_dir: &Path, label: &str) {
     prefs::log_line(data_dir, &format!("[trace] +{ms}ms {label}"));
 }
 
+fn startup_log(data_dir: &Path, label: &str) {
+    let t0 = TRACE_T0.get_or_init(Instant::now);
+    prefs::log_line(data_dir, &format!("[startup] +{}ms {label}", t0.elapsed().as_millis()));
+}
+
 struct AppState {
     hwnd: HWND,
     data_dir: PathBuf,
@@ -73,6 +87,12 @@ struct AppState {
     init_script: RefCell<Option<std::thread::JoinHandle<String>>>,
     controller: RefCell<Option<ICoreWebView2Controller>>,
     webview: RefCell<Option<ICoreWebView2>>,
+    fullscreen_backup: RefCell<Option<FullscreenBackup>>,
+}
+
+struct FullscreenBackup {
+    style: isize,
+    placement: WINDOWPLACEMENT,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +124,151 @@ fn send_rpc_reply(webview: &ICoreWebView2, id: u64, ok: bool, result: Value) {
     unsafe {
         let _ = webview.PostWebMessageAsJson(&s);
     }
+}
+
+fn apply_native_caption_colors(hwnd: HWND) {
+    // 原生标题栏跟随抖音顶栏的深色 #161823；旧版 Windows 不支持的颜色属性会被忽略。
+    let rgb = |r: u8, g: u8, b: u8| -> u32 {
+        u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16)
+    };
+    let dark = BOOL(1);
+    let caption = rgb(22, 24, 35);
+    let text = caption;
+    let border = rgb(22, 24, 35);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&dark as *const BOOL).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            (&caption as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TEXT_COLOR,
+            (&text as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&border as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+fn set_borderless_fullscreen(state: &AppState, enable: bool) -> bool {
+    let hwnd = state.hwnd;
+    unsafe {
+        if !enable {
+            let Some(backup) = state.fullscreen_backup.borrow_mut().take() else {
+                return false;
+            };
+            let corners = DWMWCP_DEFAULT;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corners as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+            SetWindowLongPtrW(hwnd, GWL_STYLE, backup.style);
+            let _ = SetWindowPlacement(hwnd, &backup.placement);
+            apply_native_caption_colors(hwnd);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
+            );
+            let _ = SetForegroundWindow(hwnd);
+            return false;
+        }
+
+        if state.fullscreen_backup.borrow().is_some() {
+            return true;
+        }
+        let mut placement = WINDOWPLACEMENT {
+            length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        if GetWindowPlacement(hwnd, &mut placement).is_err() {
+            return false;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return false;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        *state.fullscreen_backup.borrow_mut() = Some(FullscreenBackup { style, placement });
+
+        let corners = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corners as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+        let no_border = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&no_border as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_STYLE,
+            (WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN).0 as isize,
+        );
+        let screen = info.rcMonitor;
+        let shown = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            screen.left,
+            screen.top,
+            screen.right - screen.left,
+            screen.bottom - screen.top,
+            SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+        );
+        if shown.is_err() {
+            let backup = state.fullscreen_backup.borrow_mut().take();
+            let corners = DWMWCP_DEFAULT;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corners as *const DWM_WINDOW_CORNER_PREFERENCE).cast(),
+                std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+            if let Some(backup) = backup {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, backup.style);
+                let _ = SetWindowPlacement(hwnd, &backup.placement);
+                apply_native_caption_colors(hwnd);
+            }
+            return false;
+        }
+        let _ = SetForegroundWindow(hwnd);
+        true
+    }
+}
+
+fn shortcut_modifiers_match(spec: &prefs::ShortcutSpec) -> bool {
+    let down = |vk: u16| unsafe { GetKeyState(i32::from(vk)) < 0 };
+    spec.ctrl == down(VK_CONTROL.0)
+        && spec.alt == down(VK_MENU.0)
+        && spec.shift == down(VK_SHIFT.0)
 }
 
 unsafe fn take_com_string(pw: PWSTR) -> String {
@@ -468,6 +633,59 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
   window.__dyStartUpdate = function() { return rpc('startUpdate', null); };
   window.__dyOpenRepo = function() { return rpc('openRepo', null); };
   window.__dyCopyLoginCookies = function() { return rpc('copyLoginCookies', null); };
+  function shortcutFromEvent(e) {
+    var key = '', fn = false;
+    if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.key)) { key = e.key; fn = true; }
+    else if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3);
+    else if (/^Digit[0-9]$/.test(e.code)) key = e.code.slice(5);
+    else if (e.code === 'Enter') key = 'Enter';
+    else if (e.code === 'Space') key = 'Space';
+    else return '';
+    if (e.metaKey || (!fn && !e.ctrlKey && !e.altKey) || (e.altKey && key === 'F4')) return '';
+    var out = [];
+    if (e.ctrlKey) out.push('Ctrl');
+    if (e.altKey) out.push('Alt');
+    if (e.shiftKey) out.push('Shift');
+    out.push(key);
+    return out.join('+');
+  }
+  function normalizeShortcut(value) {
+    var parts = String(value || 'F11').split('+'), key = parts.pop(), ctrl = false, alt = false, shift = false;
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] === 'Ctrl' && !ctrl) ctrl = true;
+      else if (parts[i] === 'Alt' && !alt) alt = true;
+      else if (parts[i] === 'Shift' && !shift) shift = true;
+      else return 'F11';
+    }
+    var fn = /^F([1-9]|1[0-9]|2[0-4])$/.test(key);
+    if (!fn && !/^([A-Z0-9]|Enter|Space)$/.test(key)) return 'F11';
+    if ((!fn && !ctrl && !alt) || (alt && key === 'F4')) return 'F11';
+    var out = []; if (ctrl) out.push('Ctrl'); if (alt) out.push('Alt'); if (shift) out.push('Shift');
+    out.push(key); return out.join('+');
+  }
+  function currentShortcut() {
+    return normalizeShortcut(window.__DY_PREFS && window.__DY_PREFS.fullscreenShortcut);
+  }
+  window.__DY_FULLSCREEN__ = false;
+  window.__dyShortcut = { fromEvent: shortcutFromEvent, normalize: normalizeShortcut, current: currentShortcut };
+  window.__dyFullscreen = function(action) {
+    return rpc('fullscreen', String(action || 'toggle')).then(function(res) {
+      if (res && typeof res.fullscreen === 'boolean') {
+        window.__DY_FULLSCREEN__ = res.fullscreen;
+        try { window.dispatchEvent(new CustomEvent('dwd-fullscreen-change', { detail: res })); } catch (err) {}
+      }
+      return res;
+    });
+  };
+  document.addEventListener('keydown', function(e) {
+    if (e.repeat || window.__DWD_SHORTCUT_RECORDING__ || window.top !== window.self) return;
+    var pressed = shortcutFromEvent(e);
+    if (!pressed || pressed !== currentShortcut()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    window.__dyFullscreen('toggle').catch(function() {});
+  }, true);
+  window.__dyFullscreen('state').catch(function() {});
   var errCount = 0;
   var origErr = console.error, origLog = console.log;
   function sendLog(msg) {
@@ -658,6 +876,10 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
                 if next.skipped_version.is_none() {
                     next.skipped_version = guard.skipped_version.clone();
                 }
+                next.fullscreen_shortcut = match next.fullscreen_shortcut.take() {
+                    Some(raw) => prefs::normalize_fullscreen_shortcut(&raw).or_else(|| guard.fullscreen_shortcut.clone()),
+                    None => guard.fullscreen_shortcut.clone(),
+                };
                 *guard = next.clone();
                 let res = prefs::write_prefs(&state.data_dir, &next).is_ok();
                 prefs::log_line(&state.data_dir, &format!("[DouyinSave] prefs saved ok={res}"));
@@ -799,6 +1021,21 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
                 copy_douyin_cookies_to_clipboard(wv, state.hwnd, rpc_id);
             }
         }
+        "fullscreen" => {
+            let action = msg.get("payload").and_then(|v| v.as_str()).unwrap_or("toggle");
+            let active = match action {
+                "enter" => set_borderless_fullscreen(state, true),
+                "exit" => set_borderless_fullscreen(state, false),
+                "state" => state.fullscreen_backup.borrow().is_some(),
+                _ => {
+                    let entering = state.fullscreen_backup.borrow().is_none();
+                    set_borderless_fullscreen(state, entering)
+                }
+            };
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                send_rpc_reply(wv, rpc_id, true, json!({ "ok": true, "fullscreen": active }));
+            }
+        }
         "startUpdate" => {
             let hwnd_raw = state.hwnd.0 as usize;
             let data_dir = state.data_dir.clone();
@@ -840,6 +1077,7 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
 fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
     std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF0F0F10");
     let _ = fs::create_dir_all(&profile_dir);
+    startup_log(&state.data_dir, "webview: setup begin");
     let profile_h = HSTRING::from(profile_dir.to_string_lossy().as_ref());
 
     let mut args = String::from("--disable-background-networking --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --no-first-run --no-default-browser-check");
@@ -861,9 +1099,11 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
         move |result, env| {
             if result.is_err() {
                 prefs::log_line(&state_env.data_dir, &format!("env init failed: {result:?}"));
+                startup_log(&state_env.data_dir, "webview: environment failed");
                 return Ok(());
             }
             let Some(env) = env else { return Ok(()) };
+            startup_log(&state_env.data_dir, "webview: environment ready");
             trace(&state_env.data_dir, "environment ready");
             let state_ctrl = state_env.clone();
             let app_dir_c = app_dir.clone();
@@ -872,12 +1112,14 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                 move |res, ctrl| {
                     if res.is_err() {
                         prefs::log_line(&state_ctrl.data_dir, &format!("ctrl failed: {res:?}"));
+                        startup_log(&state_ctrl.data_dir, "webview: controller failed");
                         return Ok(());
                     }
                     let Some(ctrl) = ctrl else { return Ok(()) };
                     let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else {
                         return Ok(());
                     };
+                    startup_log(&state_ctrl.data_dir, "webview: controller ready");
                     trace(&state_ctrl.data_dir, "controller ready");
                     if let Ok(exe) = std::env::current_exe() {
                         if let Some(install_dir) = exe.parent() {
@@ -1002,50 +1244,70 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                     }
 
                     let target_h = HSTRING::from(TARGET_URL);
-                    if trace_enabled() {
-                        let d1 = state_ctrl.data_dir.clone();
-                        let mut tok_ns = 0i64;
-                        let h_ns = NavigationStartingEventHandler::create(Box::new(move |_, _| {
-                            trace(&d1, "event NavigationStarting");
-                            Ok(())
-                        }));
-                        unsafe {
-                            let _ = wv.add_NavigationStarting(&h_ns, &mut tok_ns);
-                        }
-                        let d2 = state_ctrl.data_dir.clone();
-                        let mut tok_cl = 0i64;
-                        let h_cl = ContentLoadingEventHandler::create(Box::new(move |_, _| {
-                            trace(&d2, "event ContentLoading");
-                            Ok(())
-                        }));
-                        unsafe {
-                            let _ = wv.add_ContentLoading(&h_cl, &mut tok_cl);
-                        }
-                        let d3 = state_ctrl.data_dir.clone();
-                        let mut tok_nc = 0i64;
-                        let h_nc = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
-                            trace(&d3, "event NavigationCompleted");
-                            Ok(())
-                        }));
-                        unsafe {
-                            let _ = wv.add_NavigationCompleted(&h_nc, &mut tok_nc);
-                        }
-                        if let Ok(wv2) = wv.cast::<ICoreWebView2_2>() {
-                            let d4 = state_ctrl.data_dir.clone();
-                            let mut tok_dc = 0i64;
-                            let h_dc =
-                                DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
-                                    trace(&d4, "event DOMContentLoaded");
-                                    Ok(())
-                                }));
-                            unsafe {
-                                let _ = wv2.add_DOMContentLoaded(&h_dc, &mut tok_dc);
+                    let d1 = state_ctrl.data_dir.clone();
+                    let mut tok_ns = 0i64;
+                    let h_ns = NavigationStartingEventHandler::create(Box::new(move |_, _| {
+                        startup_log(&d1, "event NavigationStarting");
+                        Ok(())
+                    }));
+                    unsafe {
+                        let _ = wv.add_NavigationStarting(&h_ns, &mut tok_ns);
+                    }
+                    let d2 = state_ctrl.data_dir.clone();
+                    let mut tok_cl = 0i64;
+                    let h_cl = ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                        startup_log(&d2, "event ContentLoading");
+                        Ok(())
+                    }));
+                    unsafe {
+                        let _ = wv.add_ContentLoading(&h_cl, &mut tok_cl);
+                    }
+                    let d3 = state_ctrl.data_dir.clone();
+                    let mut tok_nc = 0i64;
+                    let h_nc = NavigationCompletedEventHandler::create(Box::new(
+                        move |_, args| {
+                            let mut success = BOOL(0);
+                            let mut error = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+                            if let Some(args) = args {
+                                unsafe {
+                                    let _ = args.IsSuccess(&mut success);
+                                    let _ = args.WebErrorStatus(&mut error);
+                                }
                             }
+                            startup_log(
+                                &d3,
+                                &format!(
+                                    "event NavigationCompleted success={} webErrorStatus={:?}",
+                                    success.as_bool(),
+                                    error
+                                ),
+                            );
+                            Ok(())
+                        },
+                    ));
+                    unsafe {
+                        let _ = wv.add_NavigationCompleted(&h_nc, &mut tok_nc);
+                    }
+                    if let Ok(wv2) = wv.cast::<ICoreWebView2_2>() {
+                        let d4 = state_ctrl.data_dir.clone();
+                        let mut tok_dc = 0i64;
+                        let h_dc = DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                            startup_log(&d4, "event DOMContentLoaded");
+                            Ok(())
+                        }));
+                        unsafe {
+                            let _ = wv2.add_DOMContentLoaded(&h_dc, &mut tok_dc);
                         }
                     }
                     trace(&state_ctrl.data_dir, "Navigate requested");
                     unsafe {
-                        let _ = wv.Navigate(&target_h);
+                        match wv.Navigate(&target_h) {
+                            Ok(()) => startup_log(&state_ctrl.data_dir, "webview: navigate accepted"),
+                            Err(e) => startup_log(
+                                &state_ctrl.data_dir,
+                                &format!("webview: navigate rejected {e:?}"),
+                            ),
+                        }
                     }
                     trace(&state_ctrl.data_dir, "Navigate call returned");
 
@@ -1058,11 +1320,13 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
             unsafe {
                 let _ = env.CreateCoreWebView2Controller(state_env.hwnd, &ctrl_handler);
             }
+            startup_log(&state_env.data_dir, "webview: controller requested");
             trace(&state_env.data_dir, "CreateCoreWebView2Controller requested");
             Ok(())
         },
     ));
 
+    startup_log(&state.data_dir, "webview: environment requested");
     unsafe {
         let _ = CreateCoreWebView2EnvironmentWithOptions(
             None,
@@ -1085,6 +1349,56 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Rc<AppState>;
     match msg {
+        WM_ACTIVATE => {
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                let active = (wparam.0 & 0xFFFF) != WA_INACTIVE as usize;
+                if state.fullscreen_backup.borrow().is_some() {
+                    let after = if active { HWND_TOPMOST } else { HWND_NOTOPMOST };
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            Some(after),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                        );
+                    }
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_KEYDOWN => {
+            let mut handled = false;
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                let shortcut = state
+                    .prefs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .fullscreen_shortcut
+                    .clone();
+                if let Some(spec) =
+                    prefs::parse_fullscreen_shortcut(shortcut.as_deref().unwrap_or("F11"))
+                {
+                    if (lparam.0 & (1 << 30)) == 0
+                        && wparam.0 == spec.vk as usize
+                        && shortcut_modifiers_match(&spec)
+                    {
+                        let entering = state.fullscreen_backup.borrow().is_none();
+                        set_borderless_fullscreen(state, entering);
+                        handled = true;
+                    }
+                }
+            }
+            if handled {
+                LRESULT(0)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+        }
         WM_SIZE => {
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
@@ -1253,6 +1567,7 @@ fn main() {
             None,
         )
         .expect("CreateWindowExW failed");
+        apply_native_caption_colors(hwnd);
 
         let state = Rc::new(AppState {
             hwnd,
@@ -1261,6 +1576,7 @@ fn main() {
             init_script: RefCell::new(Some(init_script_handle)),
             controller: RefCell::new(None),
             webview: RefCell::new(None),
+            fullscreen_backup: RefCell::new(None),
         });
         let raw_state = Box::into_raw(Box::new(state.clone()));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_state as isize);

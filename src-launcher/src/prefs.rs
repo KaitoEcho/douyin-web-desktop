@@ -13,7 +13,7 @@ static PREFS_IO_LOCK: Mutex<()> = Mutex::new(());
 
 pub const DEFAULT_PARSE_API: &str = "https://parse.rcuts.com:8443/v1/parse";
 pub const PREFS_SCHEMA_VERSION: u64 = 1;
-const KNOWN_PREF_KEYS: [&str; 10] = [
+const KNOWN_PREF_KEYS: [&str; 11] = [
     "media",
     "music",
     "cover",
@@ -24,6 +24,7 @@ const KNOWN_PREF_KEYS: [&str; 10] = [
     "parseApi",
     "skippedVersion",
     "disabled_scripts",
+    "fullscreenShortcut",
 ];
 
 /// 默认关闭的增强类脚本：用户需在设置中显式开启，自行承担平台协议与使用风险。
@@ -33,6 +34,81 @@ pub const DEFAULT_DISABLED_SCRIPTS: &[&str] = &[
     "18-hide-assistant.js",
     "21-emoji-manager.js",
 ];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutSpec {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub vk: u16,
+    pub key: String,
+}
+
+/// 解析并校验全屏快捷键。字母、数字、Enter、空格必须搭配 Ctrl 或 Alt；
+/// F1–F24 可单独使用（Alt+F4 留给系统关闭窗口）。
+pub fn parse_fullscreen_shortcut(raw: &str) -> Option<ShortcutSpec> {
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut key: Option<String> = None;
+    for part in raw.split('+') {
+        match part {
+            "Ctrl" if !ctrl => ctrl = true,
+            "Alt" if !alt => alt = true,
+            "Shift" if !shift => shift = true,
+            "" | "Ctrl" | "Alt" | "Shift" => return None,
+            other => {
+                if key.is_some() {
+                    return None;
+                }
+                key = Some(other.to_string());
+            }
+        }
+    }
+    let key = key?;
+    let (vk, is_function_key) = match key.as_str() {
+        "Enter" => (0x0D, false),
+        "Space" => (0x20, false),
+        _ if key.len() == 1 => {
+            let b = key.as_bytes()[0];
+            if b.is_ascii_uppercase() || b.is_ascii_digit() {
+                (u16::from(b), false)
+            } else {
+                return None;
+            }
+        }
+        _ => {
+            let number: u8 = key.strip_prefix('F')?.parse().ok()?;
+            if !(1..=24).contains(&number) || key != format!("F{number}") {
+                return None;
+            }
+            (0x70 + u16::from(number) - 1, true)
+        }
+    };
+    if !is_function_key && !ctrl && !alt {
+        return None;
+    }
+    if alt && key == "F4" {
+        return None;
+    }
+    Some(ShortcutSpec { ctrl, alt, shift, vk, key })
+}
+
+pub fn normalize_fullscreen_shortcut(raw: &str) -> Option<String> {
+    let spec = parse_fullscreen_shortcut(raw.trim())?;
+    let mut parts = Vec::with_capacity(4);
+    if spec.ctrl {
+        parts.push("Ctrl");
+    }
+    if spec.alt {
+        parts.push("Alt");
+    }
+    if spec.shift {
+        parts.push("Shift");
+    }
+    parts.push(&spec.key);
+    Some(parts.join("+"))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -49,7 +125,8 @@ pub struct Prefs {
     pub parse_api: Option<String>,
     #[serde(rename = "skippedVersion", skip_serializing_if = "Option::is_none")]
     pub skipped_version: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "fullscreenShortcut", skip_serializing_if = "Option::is_none")]
+    pub fullscreen_shortcut: Option<String>,
     pub disabled_scripts: Vec<String>,
 }
 
@@ -65,6 +142,7 @@ impl Default for Prefs {
             save_dir: None,
             parse_api: None,
             skipped_version: None,
+            fullscreen_shortcut: None,
             disabled_scripts: default_disabled_scripts(),
         }
     }
@@ -222,6 +300,8 @@ fn prefs_from_data(data: &Map<String, Value>) -> Prefs {
         save_dir: as_opt_string(data, "saveDir"),
         parse_api: as_opt_string(data, "parseApi"),
         skipped_version: as_opt_string(data, "skippedVersion"),
+        fullscreen_shortcut: as_opt_string(data, "fullscreenShortcut")
+            .and_then(|raw| normalize_fullscreen_shortcut(&raw)),
         disabled_scripts,
     }
 }
@@ -546,12 +626,13 @@ mod tests {
             save_dir: Some("D:\\Media\\R&D 测试".to_string()),
             parse_api: Some("https://parse.example.invalid/v1".to_string()),
             skipped_version: Some("2.2.8-test".to_string()),
+            fullscreen_shortcut: Some("Ctrl+Alt+F".to_string()),
             disabled_scripts: vec![],
         };
         write_prefs(&td.path, &p).unwrap();
         let stored = read_raw(&td);
         let root = stored.as_object().unwrap();
-        assert_eq!(root.len(), 11, "flat v1 stores schemaVersion plus the ten preference keys");
+        assert_eq!(root.len(), 12, "flat v1 stores schemaVersion plus the eleven preference keys");
         assert_eq!(root["schemaVersion"], json!(PREFS_SCHEMA_VERSION));
         assert!(root.get("data").is_none(), "canonical storage is flat, not an envelope");
         assert_eq!(
@@ -562,6 +643,7 @@ mod tests {
         assert_eq!(stored["saveDir"], json!("D:\\Media\\R&D 测试"));
         assert_eq!(stored["parseApi"], json!("https://parse.example.invalid/v1"));
         assert_eq!(stored["skippedVersion"], json!("2.2.8-test"));
+        assert_eq!(stored["fullscreenShortcut"], json!("Ctrl+Alt+F"));
         assert_eq!(read_prefs(&td.path), p, "empty list survives roundtrip");
 
         // Outward RPC / init-script serialization stays flat (no schemaVersion field).
@@ -572,6 +654,7 @@ mod tests {
         assert_eq!(flat["saveDir"], json!("D:\\Media\\R&D 测试"));
         assert_eq!(flat["parseApi"], json!("https://parse.example.invalid/v1"));
         assert_eq!(flat["skippedVersion"], json!("2.2.8-test"));
+        assert_eq!(flat["fullscreenShortcut"], json!("Ctrl+Alt+F"));
 
         // Updating a field keeps flat v1 and all other values.
         let mut p2 = p.clone();
@@ -778,5 +861,45 @@ mod tests {
             before,
             "unknown future schema must be left untouched on read"
         );
+    }
+
+    #[test]
+    fn fullscreen_shortcut_normalizes_and_rejects_plain_typing_keys() {
+        assert_eq!(normalize_fullscreen_shortcut("F11").as_deref(), Some("F11"));
+        assert_eq!(
+            normalize_fullscreen_shortcut("Shift+Alt+Ctrl+KeyF").as_deref(),
+            None
+        );
+        let spec = parse_fullscreen_shortcut("Shift+Alt+Ctrl+F").unwrap();
+        assert_eq!(normalize_fullscreen_shortcut("Shift+Alt+Ctrl+F").as_deref(), Some("Ctrl+Alt+Shift+F"));
+        assert!(spec.ctrl && spec.alt && spec.shift && spec.vk == b'F' as u16);
+        assert_eq!(normalize_fullscreen_shortcut("Alt+Enter").as_deref(), Some("Alt+Enter"));
+        assert_eq!(normalize_fullscreen_shortcut("Ctrl+Shift+Space").as_deref(), Some("Ctrl+Shift+Space"));
+        assert_eq!(normalize_fullscreen_shortcut("Ctrl+7").as_deref(), Some("Ctrl+7"));
+        assert!(parse_fullscreen_shortcut("F1").is_some());
+        assert_eq!(parse_fullscreen_shortcut("F24").unwrap().vk, 0x87);
+        for invalid in ["", "F", "F0", "F25", "F011", "A", "Shift+A", "7", "Enter", "Space", "Alt+F4", "Ctrl+Ctrl+F", "Ctrl+Alt+Delete"] {
+            assert_eq!(normalize_fullscreen_shortcut(invalid), None, "{invalid} must be rejected");
+        }
+    }
+
+    #[test]
+    fn empty_disabled_scripts_survive_shortcut_only_rpc_roundtrip() {
+        let td = TempDir::new("shortcut-keeps-empty-disabled-scripts");
+        let p = Prefs {
+            disabled_scripts: vec![],
+            ..Prefs::default()
+        };
+        // The host sends this serialization to the page on every document start.
+        let mut outgoing = serde_json::to_value(&p).unwrap();
+        assert_eq!(outgoing["disabled_scripts"], json!([]));
+        // Saving only the fullscreen shortcut clones the page's prefs and sends them back.
+        outgoing["fullscreenShortcut"] = json!("Ctrl+Alt+F");
+        let request: Prefs = serde_json::from_value(outgoing).unwrap();
+        assert!(request.disabled_scripts.is_empty(), "empty list must not become the default-disabled list");
+        write_prefs(&td.path, &request).unwrap();
+        let loaded = read_prefs(&td.path);
+        assert!(loaded.disabled_scripts.is_empty());
+        assert_eq!(loaded.fullscreen_shortcut.as_deref(), Some("Ctrl+Alt+F"));
     }
 }
