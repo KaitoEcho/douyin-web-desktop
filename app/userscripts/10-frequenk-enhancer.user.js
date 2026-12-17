@@ -17,6 +17,8 @@
 // ==/UserScript==
 // Modified by Douyin Web Desktop project on 2026-12-16: hide the built-in toolbar in the desktop host and expose
 // window.__DY_ENHANCER__ so the unified gear panel can read/apply the same switches. Licensed under GPL-3.0.
+// Desktop patch 2026-12-17: live-preview skip prefers the visible native next-video button, confirms the card changed
+// or disappeared before counting, allows bounded retries per card/content signature, and falls back to ArrowDown.
 
 (() => {
   if (window.top !== window.self) return;
@@ -1266,6 +1268,24 @@
       this.sendKeyEvent("ArrowDown");
       this.clearSkipCheck();
       this.startSkipCheck(videoBefore);
+    }
+    skipLive(reason, quiet = false) {
+      const tip = `\u8DF3\u8FC7\u89C6\u9891\uFF0C\u539F\u56E0\uFF1A${reason}`;
+      if (reason && !quiet) {
+        this.notificationManager.showMessage(tip);
+      }
+      console.log(tip);
+      if (!document.body)
+        return "";
+      this.clearSkipCheck();
+      // 抖音推荐流的直播预告卡不响应脚本合成的 ArrowDown；点页面自己的下一条按钮才能切走。
+      const nextButton = Array.from(document.querySelectorAll("[data-e2e='video-switch-next-arrow']")).find((el) => isElementInViewport(el) && !el.disabled && el.getAttribute("aria-disabled") !== "true");
+      if (nextButton) {
+        nextButton.click();
+        return "click";
+      }
+      this.sendKeyEvent("ArrowDown");
+      return "keydown";
     }
     like() {
       this.notificationManager.showMessage("AI\u559C\u597D: \u2764\uFE0F \u81EA\u52A8\u70B9\u8D5E");
@@ -3588,6 +3608,7 @@
       this.lastSkippedLiveUrl = "";
       this.isCurrentlySkipping = false;
       this.currentLiveContainer = null;
+      this.liveSkip = { container: null, signature: "", attempts: 0, pending: false, actionAt: 0, stalled: false };
       this.currentSpeedDuration = null;
       this.currentSpeedMode = this.config.get("speedMode").mode;
       this.lastTickTime = Date.now();
@@ -4152,6 +4173,61 @@
             `;
       document.head.appendChild(style);
     }
+    liveSkipSignature(container) {
+      const text = String(container.innerText || container.textContent || "").replace(/\s+/g, " ").replace(/\d[\d.,+万亿]*/g, "#").trim();
+      const media = Array.from(container.querySelectorAll("img,video")).map((el) => el.currentSrc || el.src || el.getAttribute("poster") || "").filter(Boolean).join("|");
+      const links = Array.from(container.querySelectorAll("a[href]")).map((el) => el.getAttribute("href") || "").filter(Boolean).join("|");
+      return text + "||" + media + "||" + links;
+    }
+    resetLiveSkip(confirmPending = true) {
+      if (confirmPending && this.liveSkip.pending) {
+        this.statsTracker.inc("skipLiveCount", 1);
+      }
+      this.liveSkip = { container: null, signature: "", attempts: 0, pending: false, actionAt: 0, stalled: false };
+    }
+    handleLiveSkip(container) {
+      let state = this.liveSkip;
+      const signature = this.liveSkipSignature(container);
+      if (state.container !== container || state.signature !== signature) {
+        const confirmed = state.pending;
+        if (confirmed) {
+          this.statsTracker.inc("skipLiveCount", 1);
+        }
+        this.liveSkip = { container, signature, attempts: 0, pending: false, actionAt: 0, stalled: false };
+        state = this.liveSkip;
+        if (confirmed) {
+          return;
+        }
+      }
+      const now = performance.now();
+      if (state.pending) {
+        if (now - state.actionAt < 1000) {
+          return;
+        }
+        if (state.attempts >= 3) {
+          state.pending = false;
+          state.stalled = true;
+          this.notificationManager.showMessage("\u26A0\uFE0F \u8DF3\u8FC7\u76F4\u64AD\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u64CD\u4F5C");
+          return;
+        }
+        const mode = this.videoController.skipLive("\u23ED\uFE0F \u81EA\u52A8\u8DF3\u8FC7: \u76F4\u64AD\u95F4", true);
+        state.attempts++;
+        state.actionAt = performance.now();
+        state.pending = !!mode;
+      } else {
+        if (state.stalled || state.attempts >= 3) {
+          return;
+        }
+        const mode = this.videoController.skipLive("\u23ED\uFE0F \u81EA\u52A8\u8DF3\u8FC7: \u76F4\u64AD\u95F4", state.attempts > 0);
+        state.attempts++;
+        state.actionAt = performance.now();
+        state.pending = !!mode;
+      }
+      if (!state.pending && state.attempts >= 3) {
+        state.stalled = true;
+        this.notificationManager.showMessage("\u26A0\uFE0F \u8DF3\u8FC7\u76F4\u64AD\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u64CD\u4F5C");
+      }
+    }
     mainLoop() {
       if (this.shouldSkipCurrentPage()) {
         return;
@@ -4172,18 +4248,18 @@
         }
         this.lastVideoUrl = "\u76F4\u64AD";
         if (this.config.isEnabled("skipLive")) {
-          if (!this.isCurrentlySkipping) {
-            this.videoController.skip("\u23ED\uFE0F \u81EA\u52A8\u8DF3\u8FC7: \u76F4\u64AD\u95F4");
-            this.statsTracker.inc("skipLiveCount", 1);
+          this.handleLiveSkip(liveContainer);
+        } else {
+          this.resetLiveSkip(false);
+          if (!this.isCurrentlySkipping && this.strategies.checkAd(liveContainer)) {
             this.isCurrentlySkipping = true;
           }
-        } else if (!this.isCurrentlySkipping && this.strategies.checkAd(liveContainer)) {
-          this.isCurrentlySkipping = true;
         }
         return;
       }
       this.currentLiveContainer = null;
       this.isCurrentlySkipping = false;
+      this.resetLiveSkip();
       const activeContainers = document.querySelectorAll(SELECTORS.activeVideo);
       const activeContainer = getBestVisibleElement(activeContainers);
       if (!activeContainer) {

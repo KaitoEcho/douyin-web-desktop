@@ -1,6 +1,6 @@
 # Douyin Web Desktop
 
-把抖音网页版（www.douyin.com）封装成 Windows 桌面窗口：**Rust + WebView2，约 2 MB 单文件 exe，解压双击即用**。当前正式版 **v2.2.6**，正式内置表情包管理 v2.2.1。
+把抖音网页版（www.douyin.com）封装成 Windows 桌面窗口：**Rust + WebView2，约 2.5 MB 单文件 exe，解压双击即用**。当前正式版 **v2.2.7**，内置表情包管理 v2.2.2，支持签名校验的一键更新。
 
 **本程序是非官方第三方工具**，与抖音、北京抖音信息服务有限公司、字节跳动有限公司及其关联公司没有任何关联，未获其授权、认可或背书；不修改抖音服务端，仅做本机浏览器外壳与用户脚本增强。仅供个人学习、研究与技术交流，请勿商业化或规模化使用。完整非官方声明、使用限制与责任条款见 [DISCLAIMER.md](DISCLAIMER.md)。
 
@@ -8,7 +8,7 @@
 
 ## 下载
 
-**[⬇ Douyin-Web-Desktop-Portable.zip](https://github.com/KaitoEcho/douyin-web-desktop/releases/latest)**（约 1.2 MB，最新正式版 v2.2.6）
+**[⬇ Douyin-Web-Desktop-Portable.zip](https://github.com/KaitoEcho/douyin-web-desktop/releases/latest)**（约 1.4 MB，最新正式版 v2.2.7）
 
 解压 → 双击 `DouyinLaunch.exe` → 扫码登录。
 
@@ -127,6 +127,7 @@ v2.2.1 针对「双击到首个视频播放」做了实测拆解与优化（WebV
 
 ## 更新记录与版本演进
 
+- **v2.2.7（2026-12-17，正式版）**：修复「跳直播」只生效一次后卡住。原桌面增强脚本 `isCurrentlySkipping` 仅在 `feed-live` 的 DOM 节点变化或消失时复位；连续直播预告复用同一节点时状态一直为 `true`，后续不再调用跳过。`VideoController.skipLive()` 现在优先调用可见页面原生下一条按钮 `[data-e2e='video-switch-next-arrow']` 的 `click()`（合成 `ArrowDown` 在直播预告上不稳定），无可用按钮时才回退 `ArrowDown`，并先清理旧的跳过验证定时器。`mainLoop` 不再靠一次性 `isCurrentlySkipping` 锁：用「DOM 节点引用 + 卡片内容/图片/链接签名」识别新直播，最多尝试 3 次、每次等待 1 秒确认卡片消失或签名变化，确认后才记 1 次跳过；同一节点复用的连续直播可以继续跳过，失败达到上限后停止并提示，待卡片变化或消失后复位。仅修改 `app/userscripts/10-frequenk-enhancer.user.js`。
 - **v2.2.6（2026-12-16，正式版）**：表情包管理 v2.2.1 读取优化——接口实测 `custom_page_size` 无效（固定 79 条/页），改用有效的 `custom_limit=200`（上限 200）；首屏渐进渲染前 200 条、基于 `total_counts` 与固定游标步长最多 4 页并发预取、游标异常顺序回退、同批全量合并渲染、内存缓存 + 超时后台静默刷新。新增齿轮面板「检查更新 / 立即更新」：GitHub Release 查询 + SHA256 + Ed25519 签名校验、下载重试、事务化备份替换、崩溃/启动失败自动恢复、启动健康确认、跳过版本、更新说明与失败信息展示，保留 `data/` 与用户文件；新增 `scripts/sign-release.mjs` 发布签名脚本。
 - **v2.2.5（2026-12-16，正式版）**：齿轮面板新增「网页体验增强」分组，整合跳直播、跳广告、内容屏蔽、最高清、分辨率筛选、AI 喜好、定时切换与自动清屏开关（点击即时生效并保存为默认值），提供各项详细设置、按钮设置/目录与统计入口；隐藏 10 号脚本自带底部按钮栏；10 号脚本增加 `window.__DY_ENHANCER__` 控制接口（GPL-3.0 修改版，已保留上游来源与许可声明）。
 - **v2.2.4（2026-12-16，正式版）**：右下角齿轮改为「功能开关」面板（增强脚本开关移入，保存后重启生效）；删除脚本菜单中的问题反馈、视频嗅探（含并发下载数）功能，移除 `15-akface-download.user.js`；`11-akface-fullscreen.user.js` 移除问题反馈菜单命令并保留 GPL-3.0 声明；同步清理 README 与第三方依赖说明。

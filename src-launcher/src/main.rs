@@ -1014,7 +1014,10 @@ fn main() {
     let data_dir = prefs::resolve_data_dir();
     let profile_dir = prefs::resolve_profile_dir(&data_dir);
     let initial_prefs = prefs::read_prefs(&data_dir);
-    prefs::log_line(&data_dir, "boot v2.2.6 (WebView2 + verbatim userscripts)");
+    prefs::log_line(
+        &data_dir,
+        &format!("boot v{} (WebView2 + verbatim userscripts)", env!("CARGO_PKG_VERSION")),
+    );
     trace(&data_dir, "main start: dirs+prefs ready");
 
     // Build the document-start bundle off the UI thread while WebView2 boots.
