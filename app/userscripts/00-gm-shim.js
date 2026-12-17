@@ -421,6 +421,80 @@
       setNotes(pendingUp.notes);
       upSkip.style.display = pendingUp.signed === false ? 'none' : 'block';
     }
+
+    var cookieDivider = document.createElement('div');
+    cookieDivider.style.cssText = 'height:1px;background:rgba(255,255,255,.12);margin:10px 0 8px';
+    panel.appendChild(cookieDivider);
+    var cookieHead = document.createElement('div');
+    cookieHead.textContent = '账号登录 Cookie（高敏感）';
+    cookieHead.style.cssText = 'font-size:12px;font-weight:600;margin-bottom:5px;color:#ff9aa9';
+    panel.appendChild(cookieHead);
+    var cookieWarn = document.createElement('div');
+    cookieWarn.textContent = '⚠ 警示：Cookie 等同当前抖音账号的登录凭据，可绕过密码直接访问账号。仅限你本人登录的账号使用；切勿发给任何人、粘贴到不可信网站或脚本、截屏或留存在共享电脑上。复制后请尽快清除剪贴板，用毕关闭面板。';
+    cookieWarn.style.cssText = 'font-size:10px;line-height:1.5;color:#ffd0d7;background:rgba(254,44,85,.16);border:1px solid rgba(254,44,85,.55);border-radius:7px;padding:6px 7px;margin-bottom:6px';
+    panel.appendChild(cookieWarn);
+    var cookieBtn = document.createElement('button');
+    cookieBtn.textContent = '导出并复制登录 Cookie JSON';
+    cookieBtn.style.cssText = 'width:100%;padding:6px 0;border:none;border-radius:7px;cursor:pointer;font:12px system-ui;background:#b4233e;color:#fff;font-weight:600';
+    var cookieCopy = document.createElement('button');
+    cookieCopy.textContent = '再次复制到剪贴板';
+    cookieCopy.style.cssText = 'display:none;width:100%;margin-top:5px;padding:4px 0;border:none;border-radius:7px;cursor:pointer;font:11px system-ui;background:rgba(255,255,255,.12);color:#eee';
+    var cookieStatus = document.createElement('div');
+    cookieStatus.style.cssText = 'font-size:10px;opacity:.68;line-height:1.45;margin-top:5px;word-break:break-word';
+    function setCookieStatus(txt, color) { cookieStatus.textContent = txt; cookieStatus.style.color = color || ''; }
+    var cookieArmed = false, cookieBusy = false;
+    function nativeCopy() {
+      if (cookieBusy || typeof window.__dyCopyLoginCookies !== 'function') return;
+      cookieBusy = true;
+      cookieBtn.disabled = true;
+      cookieCopy.disabled = true;
+      setCookieStatus('正在读取当前会话并生成 Cookie-Editor 兼容 JSON，直接写入系统剪贴板（不明文回传页面、不上传、不写日志）…');
+      Promise.resolve().then(function () { return window.__dyCopyLoginCookies(); }).then(function (res) {
+        cookieBusy = false;
+        cookieCopy.disabled = false;
+        if (res && res.ok && res.copiedToClipboard) {
+          cookieArmed = true;
+          cookieBtn.textContent = '已导出 ' + (res.count || 0) + ' 条 Cookie JSON 并已复制';
+          cookieBtn.disabled = true;
+          cookieCopy.style.display = 'block';
+          setCookieStatus('✓ 已导出 ' + (res.count || 0) + ' 条 Cookie 的完整属性 JSON 到系统剪贴板，可在 Cookie-Editor 用 Import → JSON（粘贴）导入。页面不显示明文；仅限本人账号使用，导入后请尽快清除剪贴板，用毕关闭面板。', '#7bd88f');
+          return;
+        }
+        cookieArmed = false;
+        cookieBtn.disabled = false;
+        cookieBtn.textContent = '导出并复制登录 Cookie JSON';
+        setCookieStatus((res && res.error) || '读取失败，请确认已在当前封装包内登录抖音账号后重试。', '#fe2c55');
+      }).catch(function () {
+        cookieBusy = false; cookieArmed = false;
+        cookieBtn.disabled = false;
+        cookieCopy.disabled = false;
+        cookieBtn.textContent = '导出并复制登录 Cookie JSON';
+        setCookieStatus('读取失败，请确认已在当前封装包内登录抖音账号后重试。', '#fe2c55');
+      });
+    }
+    cookieCopy.addEventListener('click', function (ev) {
+      ev.preventDefault(); ev.stopPropagation();
+      if (!ev.isTrusted) return;
+      nativeCopy();
+    });
+    cookieBtn.addEventListener('click', function (ev) {
+      ev.preventDefault(); ev.stopPropagation();
+      if (!ev.isTrusted || cookieBusy) return;
+      if (typeof window.__dyCopyLoginCookies !== 'function') {
+        setCookieStatus('当前版本或环境不支持读取本机登录 Cookie。', '#fe2c55');
+        return;
+      }
+      if (!cookieArmed) {
+        cookieArmed = true;
+        cookieBtn.textContent = '再次点击确认：导出 JSON 并复制';
+        setCookieStatus('请确认这是你本人的账号，并已阅读上方警示。此操作会把含完整 Cookie 值与属性的 JSON 写入系统剪贴板。', '#ffd166');
+        return;
+      }
+      nativeCopy();
+    });
+    panel.appendChild(cookieBtn);
+    panel.appendChild(cookieCopy);
+    panel.appendChild(cookieStatus);
   }
 
   function ensureButton() {

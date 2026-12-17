@@ -1,6 +1,6 @@
 # Douyin Web Desktop
 
-把抖音网页版（www.douyin.com）封装成 Windows 桌面窗口：**Rust + WebView2，约 3.45 MB 单文件 exe，解压双击即用**。当前正式版 **v2.2.8** 沿用项目既有的本机外壳、内置表情包管理 v2.2.2 与签名校验更新能力，并在 10 号增强脚本上引入上游 6.3／6.2 更新，补充直播跳过稳定性、下载传输加固与降级兼容的偏好存储。研发取舍历史见 [docs/RND_v2.2.8-test.md](docs/RND_v2.2.8-test.md)。
+把抖音网页版（www.douyin.com）封装成 Windows 桌面窗口：**Rust + WebView2，约 3.45 MB 单文件 exe，解压双击即用**。当前正式版 **v2.2.9**，沿用项目既有的本机外壳、内置表情包管理 v2.2.2 与签名校验更新能力，并在 10 号增强脚本上引入上游 6.3／6.2 更新，补充直播跳过稳定性、下载传输加固、降级兼容的偏好存储，以及高敏感登录 Cookie 的 JSON 导出。研发取舍历史见 [docs/RND_v2.2.8-test.md](docs/RND_v2.2.8-test.md)。
 
 **本程序是非官方第三方工具**，与抖音、北京抖音信息服务有限公司、字节跳动有限公司及其关联公司没有任何关联，未获其授权、认可或背书；不修改抖音服务端，仅做本机浏览器外壳与用户脚本增强。仅供个人学习、研究与技术交流，请勿商业化或规模化使用。完整非官方声明、使用限制与责任条款见 [DISCLAIMER.md](DISCLAIMER.md)。
 
@@ -17,11 +17,17 @@
 - **稳定性与已知边界：** 直播卡需实质可见后才点击原生下一条按钮，约 1 秒确认并最多尝试 3 次；同卡达到上限后停手并提示，卡片变化或离开后复位。自动最高清保留上游行为，并修正未登录时对受限档位的重复尝试。正常新进程已在真实推荐流与关注页跳过多种直播预览；用户旧窗口中一张带「你的关注」标识的直播预览仍出现过卡住，根因尚未完全确认，遇此情况可手动切到下一条或重启程序。下载器保留分层超时、低速滑窗、失败清理与大小校验；偏好为旧 v2.2.7 也能读取的扁平 v1（仅增加 `schemaVersion`），旧信封自动迁移且未知字段保留。
 - **许可边界不变：** 10 号脚本是 Frequenk 上游 6.3 的 GPL-3.0 桌面修改版，不是 6.1；保留作者、来源、完整许可证文本及修改后的对应源码。项目自有核心仍按 MIT 授权，不因该修改而改为 GPL-3.0。
 
+## v2.2.9 新增：账号登录 Cookie JSON 导出（正式版，高敏感）
+
+右下角齿轮面板底部新增「账号登录 Cookie（高敏感）」区域。打开后先显示红框警示，点击「导出并复制登录 Cookie JSON」还需再点一次真实用户确认；随后 Rust 宿主从当前封装包的 WebView2 会话读取适用于 `https://www.douyin.com/` 的 Cookie（包括页面脚本无法读取的 HttpOnly 登录 Cookie），生成 **Cookie-Editor 兼容的 JSON 数组**并由本机直接写入 Windows 剪贴板，提供「再次复制到剪贴板」。每条包含 `domain`、`expirationDate`（仅持久 Cookie）、`hostOnly`、`httpOnly`、`name`、`path`、`sameSite`、`secure`、`session`、`storeId`、`value`，可在 Cookie-Editor 中选 Import → JSON 后直接粘贴导入。Cookie 明文不返回页面、不在面板显示、不写磁盘、不写日志；页面只收到 Cookie 条数与复制结果。若未检测到非空的登录会话 Cookie（`sessionid`、`sessionid_ss`、`sid_tt`、`sid_guard`、`uid_tt`、`uid_tt_ss` 之一），会明确提示先登录，不把游客 Cookie 当登录凭据输出。
+
+> **⚠ 警示：Cookie 等同当前抖音账号的登录凭据，可绕过密码直接访问账号。** 仅限读取和使用你本人已登录的账号；只在本机操作，切勿发送给任何人、粘贴到不可信网站／脚本，或在录屏、共享电脑上暴露。复制后请尽快清除系统剪贴板，用毕关闭面板。该功能不上传、不写日志、不落盘保存 Cookie；系统剪贴板由操作系统和其他程序共享，是否残留取决于你是否手动清除。
+
 ---
 
 ## 下载
 
-**[⬇ Douyin-Web-Desktop-Portable.zip](https://github.com/KaitoEcho/douyin-web-desktop/releases/latest)**（约 1.8 MB，最新正式版 v2.2.8）
+**[⬇ Douyin-Web-Desktop-Portable.zip](https://github.com/KaitoEcho/douyin-web-desktop/releases/latest)**（约 1.8 MB，最新正式版 v2.2.9）
 
 解压 → 双击 `DouyinLaunch.exe` → 扫码登录。
 
@@ -140,6 +146,7 @@ v2.2.1 针对「双击到首个视频播放」做了实测拆解与优化（WebV
 
 ## 更新记录与版本演进
 
+- **v2.2.9（2026-12-18，正式版）**：右下角齿轮新增「账号登录 Cookie（高敏感）」功能，通过 WebView2 `CookieManager.GetCookies("https://www.douyin.com/")` 读取当前本机会话 Cookie；Rust 宿主识别非空登录会话后生成包含域名、路径、过期时间、HttpOnly、Secure、SameSite 等属性的 Cookie-Editor 兼容 JSON 数组，并直接在 Windows 原生层写入剪贴板，凭据明文不返回渲染页面。提供醒目警示、二次确认、再次复制；不记录日志、不上传、不持久化。隔离实例的假登录 Cookie 已验证 JSON 结构、原生剪贴板写入与界面流程；真实账号跨环境导入仍需自行复验。
 - **v2.2.8（2026-12-17，正式版）**：由隔离候选 `v2.2.8-test.6` 转正。网页体验增强 10 号脚本移植 Frequenk 上游 6.3（GPL-3.0 桌面修改版），包含 AI 喜好多提供商、BASALT／自定义 OpenAI 兼容视觉模型与连接测试，以及 6.2 的购物标签屏蔽与关键字列表 UI；直播跳过保留 75% 实质可见门槛、原生下一按钮点击和有界确认，撤回未采用的自动清源／降档／广告优先实验，并修正未登录画质重复尝试与嵌套 DOM 筛选方向；下载器增加分层超时、低速滑窗、截断／长度／gzip 校验，偏好改为可降级读取的扁平 v1。真实站已验证新进程中的多种普通直播预览与连续跳过；带「你的关注」标识的特定预览在旧窗口中曾卡住，根因仍待定位。研发记录见 [docs/RND_v2.2.8-test.md](docs/RND_v2.2.8-test.md)。
 - **v2.2.7（2026-12-17，正式版）**：修复「跳直播」只生效一次后卡住。原桌面增强脚本 `isCurrentlySkipping` 仅在 `feed-live` 的 DOM 节点变化或消失时复位；连续直播预告复用同一节点时状态一直为 `true`，后续不再调用跳过。`VideoController.skipLive()` 现在优先调用可见页面原生下一条按钮 `[data-e2e='video-switch-next-arrow']` 的 `click()`（合成 `ArrowDown` 在直播预告上不稳定），无可用按钮时才回退 `ArrowDown`，并先清理旧的跳过验证定时器。`mainLoop` 不再靠一次性 `isCurrentlySkipping` 锁：用「DOM 节点引用 + 卡片内容/图片/链接签名」识别新直播，最多尝试 3 次、每次等待 1 秒确认卡片消失或签名变化，确认后才记 1 次跳过；同一节点复用的连续直播可以继续跳过，失败达到上限后停止并提示，待卡片变化或消失后复位。仅修改 `app/userscripts/10-frequenk-enhancer.user.js`。
 - **v2.2.6（2026-12-16，正式版）**：表情包管理 v2.2.1 读取优化——接口实测 `custom_page_size` 无效（固定 79 条/页），改用有效的 `custom_limit=200`（上限 200）；首屏渐进渲染前 200 条、基于 `total_counts` 与固定游标步长最多 4 页并发预取、游标异常顺序回退、同批全量合并渲染、内存缓存 + 超时后台静默刷新。新增齿轮面板「检查更新 / 立即更新」：GitHub Release 查询 + SHA256 + Ed25519 签名校验、下载重试、事务化备份替换、崩溃/启动失败自动恢复、启动健康确认、跳过版本、更新说明与失败信息展示，保留 `data/` 与用户文件；新增 `scripts/sign-release.mjs` 发布签名脚本。

@@ -7,7 +7,7 @@ mod prefs;
 mod updater;
 
 use base64::Engine;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -23,7 +23,10 @@ use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, HBRUSH};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -100,6 +103,181 @@ fn send_rpc_reply(webview: &ICoreWebView2, id: u64, ok: bool, result: Value) {
     let s = HSTRING::from(msg.to_string());
     unsafe {
         let _ = webview.PostWebMessageAsJson(&s);
+    }
+}
+
+unsafe fn take_com_string(pw: PWSTR) -> String {
+    let text = unsafe { pw.to_string() }.unwrap_or_default();
+    unsafe { CoTaskMemFree(Some(pw.0 as *const _)) };
+    text
+}
+
+fn is_douyin_login_cookie(name: &str, value: &str) -> bool {
+    const NAMES: [&str; 6] = ["sessionid", "sessionid_ss", "sid_tt", "sid_guard", "uid_tt", "uid_tt_ss"];
+    !value.is_empty() && NAMES.contains(&name)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportedCookie {
+    domain: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expiration_date: Option<f64>,
+    host_only: bool,
+    http_only: bool,
+    name: String,
+    path: String,
+    same_site: String,
+    secure: bool,
+    session: bool,
+    store_id: String,
+    value: String,
+}
+
+impl Drop for ExportedCookie {
+    fn drop(&mut self) {
+        // Best-effort wipe of secret values before releasing the allocation.
+        unsafe { self.value.as_bytes_mut().fill(0) };
+    }
+}
+
+fn same_site_label(kind: COREWEBVIEW2_COOKIE_SAME_SITE_KIND) -> &'static str {
+    if kind == COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT {
+        "strict"
+    } else if kind == COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX {
+        "lax"
+    } else {
+        "no_restriction"
+    }
+}
+
+fn copy_text_to_clipboard(owner: HWND, text: &str) -> std::result::Result<(), ()> {
+    let mut wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let bytes = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        let Ok(handle) = GlobalAlloc(GMEM_MOVEABLE, bytes) else { return Err(()) };
+        let memory = GlobalLock(handle) as *mut u16;
+        if memory.is_null() {
+            let _ = GlobalFree(Some(handle));
+            return Err(());
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), memory, wide.len());
+        let _ = GlobalUnlock(handle);
+        if OpenClipboard(Some(owner)).is_err() {
+            let _ = GlobalFree(Some(handle));
+            return Err(());
+        }
+        if EmptyClipboard().is_err() {
+            let _ = CloseClipboard();
+            let _ = GlobalFree(Some(handle));
+            return Err(());
+        }
+        let result = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(handle.0)));
+        let _ = CloseClipboard();
+        if result.is_err() {
+            let _ = GlobalFree(Some(handle));
+            return Err(());
+        }
+    }
+    wide.fill(0);
+    Ok(())
+}
+
+/* 读取专用于 www.douyin.com 的当前 WebView2 Cookie，直接由本机写入系统剪贴板。
+ * Cookie 明文不返回给页面、不写磁盘、不记日志；RPC 只回传个数和复制结果。 */
+fn copy_douyin_cookies_to_clipboard(webview: &ICoreWebView2, owner: HWND, rpc_id: u64) {
+    let Ok(wv2) = webview.cast::<ICoreWebView2_2>() else {
+        send_rpc_reply(webview, rpc_id, true, json!({ "ok": false, "error": "当前 WebView2 不支持 Cookie 读取" }));
+        return;
+    };
+    let Ok(manager) = (unsafe { wv2.CookieManager() }) else {
+        send_rpc_reply(webview, rpc_id, true, json!({ "ok": false, "error": "无法访问当前会话的 Cookie" }));
+        return;
+    };
+    let reply_target = webview.clone();
+    let handler = GetCookiesCompletedHandler::create(Box::new(move |result, list| {
+        if result.is_err() {
+            send_rpc_reply(&reply_target, rpc_id, true, json!({ "ok": false, "error": "读取登录 Cookie 失败" }));
+            return Ok(());
+        }
+        let Some(list) = list else {
+            send_rpc_reply(&reply_target, rpc_id, true, json!({ "ok": false, "error": "当前会话没有可读取的 Cookie" }));
+            return Ok(());
+        };
+        let mut count = 0u32;
+        if unsafe { list.Count(&mut count) }.is_err() {
+            send_rpc_reply(&reply_target, rpc_id, true, json!({ "ok": false, "error": "枚举 Cookie 失败" }));
+            return Ok(());
+        }
+        let mut exported: Vec<ExportedCookie> = Vec::new();
+        let mut logged_in = false;
+        for index in 0..count {
+            let Ok(cookie) = (unsafe { list.GetValueAtIndex(index) }) else { continue };
+            let mut name_pw = PWSTR::null();
+            let mut value_pw = PWSTR::null();
+            let mut domain_pw = PWSTR::null();
+            let mut path_pw = PWSTR::null();
+            let name_ok = unsafe { cookie.Name(&mut name_pw) }.is_ok();
+            let value_ok = unsafe { cookie.Value(&mut value_pw) }.is_ok();
+            let domain_ok = unsafe { cookie.Domain(&mut domain_pw) }.is_ok();
+            let path_ok = unsafe { cookie.Path(&mut path_pw) }.is_ok();
+            let name = if name_ok { unsafe { take_com_string(name_pw) } } else { String::new() };
+            let value = if value_ok { unsafe { take_com_string(value_pw) } } else { String::new() };
+            let domain = if domain_ok { unsafe { take_com_string(domain_pw) } } else { String::new() };
+            let mut path = if path_ok { unsafe { take_com_string(path_pw) } } else { String::new() };
+            if !name.is_empty() && !domain.is_empty() {
+                if is_douyin_login_cookie(&name, &value) { logged_in = true; }
+                if path.is_empty() { path = "/".to_string(); }
+                let mut expires = 0f64;
+                let expires_ok = unsafe { cookie.Expires(&mut expires) }.is_ok();
+                let mut http_only = windows::core::BOOL::default();
+                let mut secure = windows::core::BOOL::default();
+                let mut session = windows::core::BOOL::default();
+                let _ = unsafe { cookie.IsHttpOnly(&mut http_only) };
+                let _ = unsafe { cookie.IsSecure(&mut secure) };
+                let _ = unsafe { cookie.IsSession(&mut session) };
+                let mut same_site = COREWEBVIEW2_COOKIE_SAME_SITE_KIND::default();
+                let _ = unsafe { cookie.SameSite(&mut same_site) };
+                let is_session = session.as_bool();
+                exported.push(ExportedCookie {
+                    domain: domain.clone(),
+                    expiration_date: if is_session || !expires_ok || !expires.is_finite() || expires <= 0.0 { None } else { Some(expires) },
+                    host_only: !domain.starts_with('.'),
+                    http_only: http_only.as_bool(),
+                    name,
+                    path,
+                    same_site: same_site_label(same_site).to_string(),
+                    secure: secure.as_bool(),
+                    session: is_session,
+                    store_id: "0".to_string(),
+                    value,
+                });
+            }
+        }
+        let cookie_count = exported.len();
+        if cookie_count == 0 {
+            send_rpc_reply(&reply_target, rpc_id, true, json!({ "ok": false, "error": "当前会话未读取到抖音 Cookie，请确认已登录后再试" }));
+        } else if !logged_in {
+            send_rpc_reply(&reply_target, rpc_id, true, json!({ "ok": false, "error": "未检测到登录 Cookie（sessionid 等）；请先在当前封装包内登录抖音账号，再重试" }));
+        } else {
+            let Ok(mut json) = serde_json::to_string(&exported) else {
+                send_rpc_reply(&reply_target, rpc_id, true, json!({ "ok": false, "error": "生成 Cookie JSON 失败" }));
+                return Ok(());
+            };
+            let copied = copy_text_to_clipboard(owner, &json).is_ok();
+            unsafe { json.as_bytes_mut().fill(0) };
+            json.clear();
+            if copied {
+                send_rpc_reply(&reply_target, rpc_id, true, json!({ "ok": true, "count": cookie_count, "loginDetected": true, "copiedToClipboard": true }));
+            } else {
+                send_rpc_reply(&reply_target, rpc_id, true, json!({ "ok": false, "error": "已读取登录 Cookie，但系统剪贴板被其他程序占用，未完成复制，请重试" }));
+            }
+        }
+        Ok(())
+    }));
+    let uri = HSTRING::from("https://www.douyin.com/");
+    if unsafe { manager.GetCookies(&uri, &handler) }.is_err() {
+        send_rpc_reply(webview, rpc_id, true, json!({ "ok": false, "error": "请求读取当前会话 Cookie 失败" }));
     }
 }
 
@@ -289,6 +467,7 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
   window.__dyCheckUpdate = function() { return rpc('checkUpdate', null); };
   window.__dyStartUpdate = function() { return rpc('startUpdate', null); };
   window.__dyOpenRepo = function() { return rpc('openRepo', null); };
+  window.__dyCopyLoginCookies = function() { return rpc('copyLoginCookies', null); };
   var errCount = 0;
   var origErr = console.error, origLog = console.log;
   function sendLog(msg) {
@@ -613,6 +792,11 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
             };
             if let Some(wv) = state.webview.borrow().as_ref() {
                 send_rpc_reply(wv, rpc_id, true, res);
+            }
+        }
+        "copyLoginCookies" => {
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                copy_douyin_cookies_to_clipboard(wv, state.hwnd, rpc_id);
             }
         }
         "startUpdate" => {
@@ -1097,5 +1281,72 @@ fn main() {
 
         let _ = Box::from_raw(raw_state);
         CoUninitialize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_detection_requires_nonempty_known_session_cookie() {
+        assert!(!is_douyin_login_cookie("ttwid", "anon"));
+        assert!(!is_douyin_login_cookie("passport_csrf_token", "x"));
+        assert!(!is_douyin_login_cookie("sessionid", ""));
+        assert!(is_douyin_login_cookie("sessionid", "dummy"));
+        assert!(is_douyin_login_cookie("sessionid_ss", "dummy"));
+    }
+
+    #[test]
+    fn cookie_editor_json_has_full_cookie_attributes() {
+        let cookie = ExportedCookie {
+            domain: ".douyin.com".into(),
+            expiration_date: Some(1799999999.5),
+            host_only: false,
+            http_only: true,
+            name: "sessionid".into(),
+            path: "/".into(),
+            same_site: "lax".into(),
+            secure: true,
+            session: false,
+            store_id: "0".into(),
+            value: "dummy".into(),
+        };
+        let v = serde_json::to_value(&cookie).unwrap();
+        assert_eq!(v["domain"], ".douyin.com");
+        assert_eq!(v["expirationDate"], 1799999999.5);
+        assert_eq!(v["hostOnly"], false);
+        assert_eq!(v["httpOnly"], true);
+        assert_eq!(v["name"], "sessionid");
+        assert_eq!(v["path"], "/");
+        assert_eq!(v["sameSite"], "lax");
+        assert_eq!(v["secure"], true);
+        assert_eq!(v["session"], false);
+        assert_eq!(v["storeId"], "0");
+        assert_eq!(v["value"], "dummy");
+    }
+
+    #[test]
+    fn session_cookie_omits_expiration_and_maps_same_site_values() {
+        let cookie = ExportedCookie {
+            domain: "www.douyin.com".into(),
+            expiration_date: None,
+            host_only: true,
+            http_only: false,
+            name: "x".into(),
+            path: "/".into(),
+            same_site: same_site_label(COREWEBVIEW2_COOKIE_SAME_SITE_KIND::default()).into(),
+            secure: false,
+            session: true,
+            store_id: "0".into(),
+            value: "y".into(),
+        };
+        let v = serde_json::to_value(&cookie).unwrap();
+        assert!(v.get("expirationDate").is_none());
+        assert_eq!(v["hostOnly"], true);
+        assert_eq!(v["session"], true);
+        assert_eq!(v["sameSite"], "no_restriction");
+        assert_eq!(same_site_label(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT), "strict");
+        assert_eq!(same_site_label(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX), "lax");
     }
 }
