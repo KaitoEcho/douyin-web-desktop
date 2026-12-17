@@ -105,3 +105,17 @@ test('real geometry: same DOM node reused for a consecutive live card is skipped
   assert.equal(obj.statsTracker.count('skipLiveCount'), 2);
   assert.equal(skipLiveCalls.length, 2, 'no extra clicks for the departed second live');
 });
+
+test('performance gate: ordinary video without a substantially visible live card skips the full div,span text scan', () => {
+  const env = createLiveSkipEnv(U, { mode: 'click', liveCardElements: [] });
+  const originalQuery = env.document.querySelectorAll;
+  const selectors = [];
+  env.document.querySelectorAll = (selector) => {
+    selectors.push(selector);
+    return originalQuery(selector);
+  };
+  env.obj.mainLoop();
+  assert.ok(selectors.includes("[data-e2e='feed-live']"), 'cheap live-card gate is queried');
+  assert.equal(selectors.includes('div,span'), false, 'full-page text scan is not executed');
+  assert.equal(env.skipLiveCalls.length, 0);
+});

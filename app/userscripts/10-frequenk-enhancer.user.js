@@ -4188,12 +4188,17 @@
       this.statsTracker.maybeRollOver().catch(() => {
       });
       this.uiManager.insertButtons();
-      const elementsWithText = Array.from(document.querySelectorAll("div,span")).filter((el) => el.textContent.includes("\u8FDB\u5165\u76F4\u64AD\u95F4"));
-      const innermostElements = elementsWithText.filter((el) => {
-        return !elementsWithText.some((otherEl) => el !== otherEl && el.contains(otherEl));
-      });
-      const liveContainers = innermostElements.filter((el) => isElementInViewport(el)).map((el) => el.closest(SELECTORS.liveCard)).filter((el) => el && isElementSubstantiallyInViewport(el));
-      const liveContainer = getBestVisibleElement(liveContainers);
+      // The full-page text scan can only yield a live card that already passes the
+      // substantial-visibility gate. On ordinary videos, skip that scan entirely.
+      let liveContainer = null;
+      if (Array.from(document.querySelectorAll(SELECTORS.liveCard)).some((el) => isElementSubstantiallyInViewport(el))) {
+        const elementsWithText = Array.from(document.querySelectorAll("div,span")).filter((el) => el.textContent.includes("\u8FDB\u5165\u76F4\u64AD\u95F4"));
+        const innermostElements = elementsWithText.filter((el) => {
+          return !elementsWithText.some((otherEl) => otherEl !== el && otherEl.contains(el));
+        });
+        const liveContainers = innermostElements.filter((el) => isElementInViewport(el)).map((el) => el.closest(SELECTORS.liveCard)).filter((el) => el && isElementSubstantiallyInViewport(el));
+        liveContainer = getBestVisibleElement(liveContainers);
+      }
       if (liveContainer) {
         if (liveContainer !== this.currentLiveContainer) {
           this.currentLiveContainer = liveContainer;

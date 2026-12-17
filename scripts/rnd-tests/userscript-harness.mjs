@@ -419,7 +419,7 @@ export function createLiveSkipEnv(userscript, options = {}) {
     return originalCardQuerySelector(selector);
   };
   liveSpan.closest = (selector) => (selector === "[data-e2e='feed-live']" ? liveCard : null);
-  const liveCardList = options.liveCardElements ?? [];
+  const liveCardList = options.liveCardElements ?? [liveCard];
   document.querySelectorAll = (selector) => {
     if (selector === 'div,span') return options.liveElements ?? [liveSpan];
     if (selector === "[data-e2e='feed-live']") return liveCardList;

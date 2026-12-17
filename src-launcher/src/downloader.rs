@@ -69,13 +69,10 @@ fn download_client() -> Result<reqwest::Client, String> {
     if let Some(client) = DOWNLOAD_CLIENT.get() {
         return Ok(client.clone());
     }
-    let client = download_runtime()
-        .block_on(async {
-            reqwest::Client::builder()
-                .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
-                .no_proxy()
-                .build()
-        })
+    let client = reqwest::Client::builder()
+        .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+        .no_proxy()
+        .build()
         .map_err(|e| format!("http client init: {e}"))?;
     Ok(DOWNLOAD_CLIENT.get_or_init(|| client).clone())
 }
@@ -460,12 +457,8 @@ async fn download_once_async(
             return Err(format!("unsupported content-encoding: {enc}"));
         }
     }
-    let has_content_encoding = content_encoding.is_some();
-    let expected_len = if is_gzip {
-        None
-    } else {
-        expected_content_length(has_content_encoding, resp.content_length())
-    };
+    let expected_len =
+        expected_content_length(content_encoding.is_some(), resp.content_length());
     if let Some(content_type) = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
