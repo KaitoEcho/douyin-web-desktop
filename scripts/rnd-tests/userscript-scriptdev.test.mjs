@@ -180,7 +180,7 @@ test('script-dev: skipAdCard prefers a visible enabled native next button and fa
 function createDetectionEnv() {
   const { sandbox, document } = createSandbox();
   evalVarDeclaration(U, sandbox, 'SELECTORS');
-  for (const helper of ['isElementInViewport', 'getBestVisibleElement']) {
+  for (const helper of ['isElementInViewport', 'isElementSubstantiallyInViewport', 'getBestVisibleElement']) {
     sandbox[helper] = evalFunction(U, sandbox, helper);
   }
   const ExtractedEnhancer = buildClassFromMethods(
@@ -258,7 +258,7 @@ function createQualityScene(options = {}) {
   } = options;
   const { sandbox, clock, logs } = createSandbox();
   evalVarDeclaration(U, sandbox, 'SELECTORS');
-  for (const helper of ['isElementInViewport', 'getBestVisibleElement', 'getVideoIdentity']) {
+  for (const helper of ['isElementInViewport', 'isElementSubstantiallyInViewport', 'getBestVisibleElement', 'getVideoIdentity']) {
     sandbox[helper] = evalFunction(U, sandbox, helper);
   }
   const qualityConstants = [

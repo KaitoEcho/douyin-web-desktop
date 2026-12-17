@@ -1285,6 +1285,20 @@
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth;
   }
+  function isElementSubstantiallyInViewport(el, minRatio = 0.75) {
+    if (!el)
+      return false;
+    const rect = el.getBoundingClientRect();
+    const viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
+    const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (!(rect.width > 0 && rect.height > 0 && viewportWidth > 0 && viewportHeight > 0))
+      return false;
+    const visibleWidth = Math.max(0, Math.min(rect.right, viewportWidth) - Math.max(rect.left, 0));
+    const visibleHeight = Math.max(0, Math.min(rect.bottom, viewportHeight) - Math.max(rect.top, 0));
+    const visibleArea = visibleWidth * visibleHeight;
+    const referenceArea = Math.min(rect.width * rect.height, viewportWidth * viewportHeight);
+    return visibleArea >= referenceArea * minRatio;
+  }
   function getBestVisibleElement(elements) {
     if (!elements || elements.length === 0) {
       return null;
@@ -4598,7 +4612,11 @@
           candidates.add(card);
         }
       }
-      return getBestVisibleElement(Array.from(candidates));
+      // 直播卡滑入/滑出时只要露出几像素就会通过 isElementInViewport：
+      // 动画中过早点击会被页面吞掉；滑出后的残影又会被当成仍在直播，重试会误跳下一张普通视频。
+      // 只有卡片与视口交叠达到实质可见门槛才允许命中/继续 pending；滑出后自然触发离开确认。
+      const readyContainers = Array.from(candidates).filter((el) => isElementSubstantiallyInViewport(el));
+      return getBestVisibleElement(readyContainers);
     }
     resetLiveAdSkip() {
       this.liveAdSkip = { container: null, signature: "", attempts: 0, pending: false, actionAt: 0, stalled: false, counted: false };

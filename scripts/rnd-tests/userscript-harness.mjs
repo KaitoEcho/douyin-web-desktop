@@ -339,7 +339,7 @@ export function createNotificationManager() {
 export function createLiveSkipEnv(userscript, options = {}) {
   const { sandbox, clock, logs, document } = createSandbox({ clock: options.clock });
   evalVarDeclaration(userscript, sandbox, 'SELECTORS');
-  for (const helper of ['isElementInViewport', 'getBestVisibleElement', 'getVideoIdentity', 'hasPlayableVideoSignal', 'hasGalleryImages']) {
+  for (const helper of ['isElementInViewport', 'isElementSubstantiallyInViewport', 'getBestVisibleElement', 'getVideoIdentity', 'hasPlayableVideoSignal', 'hasGalleryImages']) {
     if (userscript.hasFunction(helper)) {
       const fn = evalFunction(userscript, sandbox, helper);
       sandbox[helper] = fn;
