@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 YG
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,8 +9,22 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static LOG_LOCK: Mutex<()> = Mutex::new(());
+static PREFS_IO_LOCK: Mutex<()> = Mutex::new(());
 
 pub const DEFAULT_PARSE_API: &str = "https://parse.rcuts.com:8443/v1/parse";
+pub const PREFS_SCHEMA_VERSION: u64 = 1;
+const KNOWN_PREF_KEYS: [&str; 10] = [
+    "media",
+    "music",
+    "cover",
+    "music_cover",
+    "avatar",
+    "text",
+    "saveDir",
+    "parseApi",
+    "skippedVersion",
+    "disabled_scripts",
+];
 
 /// 默认关闭的增强类脚本：用户需在设置中显式开启，自行承担平台协议与使用风险。
 pub const DEFAULT_DISABLED_SCRIPTS: &[&str] = &[
@@ -19,7 +34,7 @@ pub const DEFAULT_DISABLED_SCRIPTS: &[&str] = &[
     "21-emoji-manager.js",
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub media: bool,
@@ -50,12 +65,16 @@ impl Default for Prefs {
             save_dir: None,
             parse_api: None,
             skipped_version: None,
-            disabled_scripts: DEFAULT_DISABLED_SCRIPTS
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
+            disabled_scripts: default_disabled_scripts(),
         }
     }
+}
+
+fn default_disabled_scripts() -> Vec<String> {
+    DEFAULT_DISABLED_SCRIPTS
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 /// 返回本次下载使用的解析接口：用户自填的 http(s) 地址优先，空值/非法值回退默认接口。
@@ -153,18 +172,164 @@ pub fn prefs_path(data_dir: &Path) -> PathBuf {
     data_dir.join("download-preferences.json")
 }
 
-pub fn read_prefs(data_dir: &Path) -> Prefs {
-    let p = prefs_path(data_dir);
-    match fs::read_to_string(&p) {
-        Ok(raw) => serde_json::from_str::<Prefs>(&raw).unwrap_or_default(),
-        Err(_) => Prefs::default(),
+fn is_known_pref_key(key: &str) -> bool {
+    KNOWN_PREF_KEYS.contains(&key)
+}
+
+/// Validates every field independently; a wrong type only falls back for that
+/// field and never discards the rest of the configuration.
+fn prefs_from_data(data: &Map<String, Value>) -> Prefs {
+    let defaults = Prefs::default();
+    fn as_bool_or(data: &Map<String, Value>, key: &str, fallback: bool) -> bool {
+        data.get(key).and_then(Value::as_bool).unwrap_or(fallback)
+    }
+    fn as_opt_string(data: &Map<String, Value>, key: &str) -> Option<String> {
+        match data.get(key) {
+            Some(Value::String(s)) => Some(s.clone()),
+            _ => None,
+        }
+    }
+    let disabled_scripts = match data.get("disabled_scripts") {
+        Some(Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            let mut all_strings = true;
+            for item in items {
+                match item.as_str() {
+                    Some(s) => out.push(s.to_string()),
+                    None => {
+                        all_strings = false;
+                        break;
+                    }
+                }
+            }
+            if all_strings {
+                // An explicitly stored empty array is a valid value and must not
+                // be replaced by the default disabled list.
+                out
+            } else {
+                defaults.disabled_scripts.clone()
+            }
+        }
+        _ => defaults.disabled_scripts.clone(),
+    };
+    Prefs {
+        media: as_bool_or(data, "media", defaults.media),
+        music: as_bool_or(data, "music", defaults.music),
+        cover: as_bool_or(data, "cover", defaults.cover),
+        music_cover: as_bool_or(data, "music_cover", defaults.music_cover),
+        avatar: as_bool_or(data, "avatar", defaults.avatar),
+        text: as_bool_or(data, "text", defaults.text),
+        save_dir: as_opt_string(data, "saveDir"),
+        parse_api: as_opt_string(data, "parseApi"),
+        skipped_version: as_opt_string(data, "skippedVersion"),
+        disabled_scripts,
     }
 }
 
-pub fn write_prefs(data_dir: &Path, prefs: &Prefs) -> Result<(), String> {
+fn unknown_fields(data: &Map<String, Value>) -> Map<String, Value> {
+    let mut unknown = Map::new();
+    for (k, v) in data {
+        if !is_known_pref_key(k) {
+            unknown.insert(k.clone(), v.clone());
+        }
+    }
+    unknown
+}
+
+struct DecodedPrefs {
+    prefs: Prefs,
+    legacy_v0: bool,
+    top_unknown: Map<String, Value>,
+    data_unknown: Map<String, Value>,
+}
+
+/// Accepts the current v2.2.7 flat JSON (v0) and the versioned envelope
+/// `{ "schemaVersion": 1, "data": { ... } }`. Unknown keys are kept separately
+/// so they can be carried into the next write.
+fn decode_prefs(raw: &str) -> Option<DecodedPrefs> {
+    let root: Value = serde_json::from_str(raw).ok()?;
+    let obj = root.as_object()?;
+    match obj.get("schemaVersion") {
+        None => Some(DecodedPrefs {
+            prefs: prefs_from_data(obj),
+            legacy_v0: true,
+            top_unknown: Map::new(),
+            data_unknown: unknown_fields(obj),
+        }),
+        Some(version_value) => {
+            let version = version_value.as_u64()?;
+            let data = obj.get("data")?.as_object()?;
+            let mut top_unknown = Map::new();
+            for (k, v) in obj {
+                if k != "schemaVersion" && k != "data" {
+                    top_unknown.insert(k.clone(), v.clone());
+                }
+            }
+            Some(DecodedPrefs {
+                prefs: prefs_from_data(data),
+                legacy_v0: version == 0,
+                top_unknown,
+                data_unknown: unknown_fields(data),
+            })
+        }
+    }
+}
+
+fn build_envelope(
+    prefs: &Prefs,
+    top_unknown: &Map<String, Value>,
+    data_unknown: &Map<String, Value>,
+) -> Value {
+    let mut data = match serde_json::to_value(prefs) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    // Prefs::disabled_scripts has skip_serializing_if = is_empty for the flat RPC
+    // shape. Persist it explicitly so an intentional empty list round-trips
+    // instead of being omitted and later mistaken for "missing -> defaults".
+    data.insert(
+        "disabled_scripts".to_string(),
+        Value::Array(
+            prefs
+                .disabled_scripts
+                .iter()
+                .cloned()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
+    for (k, v) in data_unknown {
+        if !is_known_pref_key(k) {
+            data.insert(k.clone(), v.clone());
+        }
+    }
+    let mut root = Map::new();
+    for (k, v) in top_unknown {
+        if k != "schemaVersion" && k != "data" {
+            root.insert(k.clone(), v.clone());
+        }
+    }
+    root.insert(
+        "schemaVersion".to_string(),
+        Value::from(PREFS_SCHEMA_VERSION),
+    );
+    root.insert("data".to_string(), Value::Object(data));
+    Value::Object(root)
+}
+
+fn write_prefs_locked(data_dir: &Path, prefs: &Prefs) -> Result<(), String> {
     fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
-    let json = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
     let target = prefs_path(data_dir);
+    let existing = fs::read_to_string(&target)
+        .ok()
+        .and_then(|raw| decode_prefs(&raw));
+    let empty = Map::new();
+    let (top_unknown, data_unknown) = match &existing {
+        Some(decoded) => (&decoded.top_unknown, &decoded.data_unknown),
+        None => (&empty, &empty),
+    };
+    let document = build_envelope(prefs, top_unknown, data_unknown);
+    let json = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
     let tmp = data_dir.join(format!("download-preferences.{}.tmp", std::process::id()));
     fs::write(&tmp, &json).map_err(|e| e.to_string())?;
     if let Err(e) = fs::rename(&tmp, &target) {
@@ -172,6 +337,30 @@ pub fn write_prefs(data_dir: &Path, prefs: &Prefs) -> Result<(), String> {
         fs::write(&target, json).map_err(|e2| format!("{e}; fallback: {e2}"))?;
     }
     Ok(())
+}
+
+pub fn read_prefs(data_dir: &Path) -> Prefs {
+    let _guard = PREFS_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let raw = match fs::read_to_string(prefs_path(data_dir)) {
+        Ok(raw) => raw,
+        Err(_) => return Prefs::default(),
+    };
+    let decoded = match decode_prefs(&raw) {
+        Some(decoded) => decoded,
+        None => return Prefs::default(),
+    };
+    if decoded.legacy_v0 {
+        match write_prefs_locked(data_dir, &decoded.prefs) {
+            Ok(()) => log_line(data_dir, "prefs migration: v0->v1"),
+            Err(e) => log_line(data_dir, &format!("prefs migration v0->v1 failed: {e}")),
+        }
+    }
+    decoded.prefs
+}
+
+pub fn write_prefs(data_dir: &Path, prefs: &Prefs) -> Result<(), String> {
+    let _guard = PREFS_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    write_prefs_locked(data_dir, prefs)
 }
 
 pub fn log_line(data_dir: &Path, msg: &str) {
@@ -197,5 +386,353 @@ pub fn log_line(data_dir: &Path, msg: &str) {
     };
     if let Ok(mut f) = file {
         let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static PREFS_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let seq = PREFS_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "dwd-prefs-test-{}-{}-{}",
+                tag,
+                std::process::id(),
+                seq
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn default_scripts() -> Vec<String> {
+        DEFAULT_DISABLED_SCRIPTS
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    fn write_raw(dir: &TempDir, value: &Value) {
+        fs::write(prefs_path(&dir.path), serde_json::to_string_pretty(value).unwrap()).unwrap();
+    }
+
+    fn read_raw(dir: &TempDir) -> Value {
+        serde_json::from_str(&fs::read_to_string(prefs_path(&dir.path)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn defaults_on_missing_or_corrupt_file_without_overwriting_corrupt_bytes() {
+        let td = TempDir::new("defaults");
+        let p = read_prefs(&td.path);
+        assert_eq!(p, Prefs::default());
+        assert!(p.media);
+        assert!(!p.music && !p.cover && !p.music_cover && !p.avatar && !p.text);
+        assert_eq!(p.save_dir, None);
+        assert_eq!(p.parse_api, None);
+        assert_eq!(p.skipped_version, None);
+        assert_eq!(p.disabled_scripts, default_scripts());
+        assert!(
+            !prefs_path(&td.path).exists(),
+            "reading a missing file must return defaults without creating it"
+        );
+
+        let corrupt = "{ this is not valid json";
+        fs::write(prefs_path(&td.path), corrupt).unwrap();
+        assert_eq!(read_prefs(&td.path), Prefs::default());
+        assert_eq!(
+            fs::read_to_string(prefs_path(&td.path)).unwrap(),
+            corrupt,
+            "a corrupt file must not be destructively rewritten on read"
+        );
+    }
+
+    #[test]
+    fn flat_v0_is_auto_migrated_to_envelope_and_all_values_preserved() {
+        let td = TempDir::new("v0-migration");
+        let legacy = json!({
+            "media": false,
+            "music": true,
+            "cover": true,
+            "music_cover": true,
+            "avatar": true,
+            "text": true,
+            "saveDir": "D:\\Media\\DouyinTest",
+            "parseApi": "https://parse.example.invalid/v1/parse",
+            "skippedVersion": "2.2.7",
+            "disabled_scripts": ["17-glass-nav.js", "custom.js"]
+        });
+        write_raw(&td, &legacy);
+
+        let p = read_prefs(&td.path);
+        assert!(!p.media && p.music && p.cover && p.music_cover && p.avatar && p.text);
+        assert_eq!(p.save_dir.as_deref(), Some("D:\\Media\\DouyinTest"));
+        assert_eq!(
+            p.parse_api.as_deref(),
+            Some("https://parse.example.invalid/v1/parse")
+        );
+        assert_eq!(p.skipped_version.as_deref(), Some("2.2.7"));
+        assert_eq!(p.disabled_scripts, vec!["17-glass-nav.js", "custom.js"]);
+        assert_eq!(resolve_save_dir(&p), "D:\\Media\\DouyinTest");
+        assert_eq!(resolve_parse_api(&p), "https://parse.example.invalid/v1/parse");
+
+        let stored = read_raw(&td);
+        assert_eq!(
+            stored.get("schemaVersion").and_then(Value::as_u64),
+            Some(PREFS_SCHEMA_VERSION)
+        );
+        assert!(stored.get("data").and_then(Value::as_object).is_some());
+        assert!(stored.get("media").is_none(), "flat keys move under data");
+        assert_eq!(stored["data"]["media"], json!(false));
+        assert_eq!(stored["data"]["music"], json!(true));
+        assert_eq!(stored["data"]["cover"], json!(true));
+        assert_eq!(stored["data"]["music_cover"], json!(true));
+        assert_eq!(stored["data"]["avatar"], json!(true));
+        assert_eq!(stored["data"]["text"], json!(true));
+        assert_eq!(stored["data"]["saveDir"], json!("D:\\Media\\DouyinTest"));
+        assert_eq!(
+            stored["data"]["parseApi"],
+            json!("https://parse.example.invalid/v1/parse")
+        );
+        assert_eq!(stored["data"]["skippedVersion"], json!("2.2.7"));
+        assert_eq!(
+            stored["data"]["disabled_scripts"],
+            json!(["17-glass-nav.js", "custom.js"])
+        );
+        let log = fs::read_to_string(td.path.join("launcher.log")).unwrap_or_default();
+        assert!(log.contains("prefs migration: v0->v1"), "log was: {log}");
+        assert_eq!(read_prefs(&td.path), p, "second read of v1 is stable");
+    }
+
+    #[test]
+    fn envelope_roundtrip_and_flat_rpc_serialization() {
+        let td = TempDir::new("envelope-roundtrip");
+        let p = Prefs {
+            media: false,
+            music: true,
+            cover: true,
+            music_cover: true,
+            avatar: true,
+            text: true,
+            save_dir: Some("D:\\Media\\R&D 测试".to_string()),
+            parse_api: Some("https://parse.example.invalid/v1".to_string()),
+            skipped_version: Some("2.2.8-test".to_string()),
+            disabled_scripts: vec![],
+        };
+        write_prefs(&td.path, &p).unwrap();
+        let stored = read_raw(&td);
+        let root = stored.as_object().unwrap();
+        assert_eq!(root.len(), 2, "canonical envelope has only two top keys");
+        assert_eq!(root["schemaVersion"], json!(PREFS_SCHEMA_VERSION));
+        assert!(root["data"].is_object());
+        assert_eq!(
+            stored["data"]["disabled_scripts"],
+            json!([]),
+            "explicit empty disabled list must be stored, not skipped"
+        );
+        assert_eq!(stored["data"]["saveDir"], json!("D:\\Media\\R&D 测试"));
+        assert_eq!(stored["data"]["parseApi"], json!("https://parse.example.invalid/v1"));
+        assert_eq!(stored["data"]["skippedVersion"], json!("2.2.8-test"));
+        assert_eq!(read_prefs(&td.path), p, "empty list survives roundtrip");
+
+        // Outward RPC / init-script serialization stays flat (no envelope wrapper).
+        let flat = serde_json::to_value(&p).unwrap();
+        assert!(flat.get("schemaVersion").is_none());
+        assert!(flat.get("data").is_none());
+        assert_eq!(flat["media"], json!(false));
+        assert_eq!(flat["saveDir"], json!("D:\\Media\\R&D 测试"));
+        assert_eq!(flat["parseApi"], json!("https://parse.example.invalid/v1"));
+        assert_eq!(flat["skippedVersion"], json!("2.2.8-test"));
+
+        // Updating a field keeps the envelope and all other values.
+        let mut p2 = p.clone();
+        p2.music = false;
+        p2.disabled_scripts = vec!["custom.js".to_string()];
+        write_prefs(&td.path, &p2).unwrap();
+        let stored2 = read_raw(&td);
+        assert_eq!(stored2["schemaVersion"], json!(1));
+        assert_eq!(stored2["data"]["disabled_scripts"], json!(["custom.js"]));
+        assert_eq!(read_prefs(&td.path), p2);
+
+        // Options that are None remain None and are omitted from stored data.
+        let defaults = Prefs::default();
+        write_prefs(&td.path, &defaults).unwrap();
+        let stored_defaults = read_raw(&td);
+        assert!(stored_defaults["data"].get("saveDir").is_none());
+        assert!(stored_defaults["data"].get("parseApi").is_none());
+        assert!(stored_defaults["data"].get("skippedVersion").is_none());
+        assert_eq!(read_prefs(&td.path), defaults);
+    }
+
+    #[test]
+    fn bad_fields_fall_back_per_field_in_v0_and_v1() {
+        let td = TempDir::new("bad-fields");
+        let legacy = json!({
+            "media": "yes",
+            "music": 1,
+            "cover": true,
+            "music_cover": "true",
+            "avatar": true,
+            "text": null,
+            "saveDir": 42,
+            "parseApi": "https://ok.example.invalid/parse",
+            "skippedVersion": ["2.2.7"],
+            "disabled_scripts": ["ok.js", 123],
+            "unknownX": {"keep": true}
+        });
+        write_raw(&td, &legacy);
+        let p = read_prefs(&td.path);
+        assert!(p.media, "bad media falls back to default true");
+        assert!(!p.music, "bad music falls back to default false");
+        assert!(p.cover, "valid cover is not reset by other bad fields");
+        assert!(!p.music_cover);
+        assert!(p.avatar, "valid avatar is kept");
+        assert!(!p.text);
+        assert_eq!(p.save_dir, None);
+        assert_eq!(p.parse_api.as_deref(), Some("https://ok.example.invalid/parse"));
+        assert_eq!(p.skipped_version, None);
+        assert_eq!(
+            p.disabled_scripts,
+            default_scripts(),
+            "array with a non-string item falls back to the default list"
+        );
+        let stored = read_raw(&td);
+        assert_eq!(stored["schemaVersion"], json!(1));
+        assert_eq!(stored["data"]["media"], json!(true));
+        assert_eq!(stored["data"]["music"], json!(false));
+        assert_eq!(stored["data"]["cover"], json!(true));
+        assert_eq!(stored["data"]["avatar"], json!(true));
+        assert_eq!(
+            stored["data"]["parseApi"],
+            json!("https://ok.example.invalid/parse")
+        );
+        assert!(stored["data"].get("saveDir").is_none());
+        assert!(stored["data"].get("skippedVersion").is_none());
+        assert_eq!(stored["data"]["disabled_scripts"], json!(default_scripts()));
+        assert_eq!(
+            stored["data"]["unknownX"],
+            json!({"keep": true}),
+            "unknown field survives sanitizing migration"
+        );
+
+        // v1 envelope with several bad fields: valid siblings survive, read is
+        // non-destructive, and the next explicit save persists sanitized values.
+        let v1 = json!({
+            "schemaVersion": 1,
+            "data": {
+                "media": false,
+                "music": true,
+                "cover": "bad",
+                "avatar": true,
+                "saveDir": null,
+                "parseApi": 123,
+                "skippedVersion": "2.2.8",
+                "disabled_scripts": [],
+                "futureField": {"nested": [1, 2, 3]}
+            }
+        });
+        write_raw(&td, &v1);
+        let raw_before = fs::read_to_string(prefs_path(&td.path)).unwrap();
+        let p1 = read_prefs(&td.path);
+        assert_eq!(
+            fs::read_to_string(prefs_path(&td.path)).unwrap(),
+            raw_before,
+            "reading a v1 envelope must not rewrite it"
+        );
+        assert!(!p1.media);
+        assert!(p1.music);
+        assert!(!p1.cover, "bad cover falls back to default");
+        assert!(p1.avatar);
+        assert_eq!(p1.save_dir, None);
+        assert_eq!(p1.parse_api, None);
+        assert_eq!(p1.skipped_version.as_deref(), Some("2.2.8"));
+        assert_eq!(p1.disabled_scripts, Vec::<String>::new());
+        let mut updated = p1.clone();
+        updated.cover = true;
+        write_prefs(&td.path, &updated).unwrap();
+        let stored1 = read_raw(&td);
+        assert_eq!(stored1["data"]["cover"], json!(true));
+        assert_eq!(stored1["data"]["media"], json!(false));
+        assert_eq!(stored1["data"]["avatar"], json!(true));
+        assert_eq!(stored1["data"]["skippedVersion"], json!("2.2.8"));
+        assert_eq!(stored1["data"]["disabled_scripts"], json!([]));
+        assert!(stored1["data"].get("parseApi").is_none());
+        assert_eq!(
+            stored1["data"]["futureField"],
+            json!({"nested": [1, 2, 3]})
+        );
+    }
+
+    #[test]
+    fn unknown_fields_survive_migration_and_subsequent_writes() {
+        let td = TempDir::new("unknown-fields");
+        let legacy = json!({
+            "media": false,
+            "music": false,
+            "futureFlag": {"nested": [1, 2, 3]},
+            "anotherUnknown": "keep-me",
+            "nullUnknown": null
+        });
+        write_raw(&td, &legacy);
+        let mut p = read_prefs(&td.path);
+        assert!(!p.media && !p.music);
+        let stored = read_raw(&td);
+        assert_eq!(stored["data"]["futureFlag"], json!({"nested": [1, 2, 3]}));
+        assert_eq!(stored["data"]["anotherUnknown"], json!("keep-me"));
+        assert_eq!(stored["data"]["nullUnknown"], json!(null));
+
+        p.music = true;
+        p.cover = true;
+        p.disabled_scripts = vec!["custom.js".to_string()];
+        write_prefs(&td.path, &p).unwrap();
+        let stored2 = read_raw(&td);
+        assert_eq!(stored2["schemaVersion"], json!(1));
+        assert!(!stored2["data"]["media"].as_bool().unwrap());
+        assert_eq!(stored2["data"]["music"], json!(true));
+        assert_eq!(stored2["data"]["cover"], json!(true));
+        assert_eq!(stored2["data"]["disabled_scripts"], json!(["custom.js"]));
+        assert_eq!(stored2["data"]["futureFlag"], json!({"nested": [1, 2, 3]}));
+        assert_eq!(stored2["data"]["anotherUnknown"], json!("keep-me"));
+        assert_eq!(stored2["data"]["nullUnknown"], json!(null));
+        assert_eq!(read_prefs(&td.path), p);
+
+        // Unknown top-level envelope fields are preserved too.
+        let v1 = json!({
+            "schemaVersion": 1,
+            "topFuture": {"protocol": 2},
+            "data": {
+                "media": true,
+                "music": false,
+                "futureFlag": [true, "yes"]
+            }
+        });
+        write_raw(&td, &v1);
+        let mut p2 = read_prefs(&td.path);
+        p2.skipped_version = Some("2.2.8".to_string());
+        write_prefs(&td.path, &p2).unwrap();
+        let stored3 = read_raw(&td);
+        assert_eq!(stored3["schemaVersion"], json!(1));
+        assert_eq!(stored3["topFuture"], json!({"protocol": 2}));
+        assert_eq!(stored3["data"]["futureFlag"], json!([true, "yes"]));
+        assert_eq!(stored3["data"]["media"], json!(true));
+        assert_eq!(stored3["data"]["music"], json!(false));
+        assert_eq!(stored3["data"]["skippedVersion"], json!("2.2.8"));
+        assert_eq!(read_prefs(&td.path), p2);
     }
 }

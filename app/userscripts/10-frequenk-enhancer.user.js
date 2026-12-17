@@ -5,10 +5,14 @@
 // @match *://*.douyin.com/*
 // @match *://*.iesdouyin.com/*
 // @exclude *://lf-zt.douyin.com*
-// @grant none
-// @version 6.1
-// @changelog 数据缓存目录授权失效时，可直接对上次选中的目录重新授权，无需重新选择路径。
-// @description 自动跳过直播、内容屏蔽（关键字/作者声明/平台提示，可自动不感兴趣）、跳过广告、最高分辨率、直播净化、分辨率筛选、AI智能筛选（支持智谱/Ollama）、极速模式、每日统计及本地目录同步
+// @grant GM_xmlhttpRequest
+// @grant unsafeWindow
+// @connect 127.0.0.1
+// @connect localhost
+// @connect open.bigmodel.cn
+// @version 6.3
+// @changelog AI 喜好支持添加、编辑和切换多个提供商，新增 BASALT 预设、自定义 OpenAI 兼容视觉模型和连接测试。升级自动保留原有 Ollama、智谱配置及当前选择。使用本地服务时请允许油猴访问本机。
+// @description 自动跳过直播、内容屏蔽（关键字/作者声明/平台提示，可自动不感兴趣）、跳过广告、最高分辨率、直播净化、分辨率筛选、AI智能筛选（支持 OpenAI 兼容视觉模型）、极速模式、每日统计及本地目录同步
 // @author Frequenk
 // @license GPL-3.0 License
 // @run-at document-start
@@ -17,8 +21,13 @@
 // ==/UserScript==
 // Modified by Douyin Web Desktop project on 2026-12-16: hide the built-in toolbar in the desktop host and expose
 // window.__DY_ENHANCER__ so the unified gear panel can read/apply the same switches. Licensed under GPL-3.0.
+// Desktop port candidate 2026-12-17: rebased onto upstream Frequenk/douyin-enhancer-userscript 6.3
+// (commit 8c2ad86f8f9d8e9accbf2c1c891d64cd23778feb, GPL-3.0) for Douyin Web Desktop v2.2.7; desktop changes remain GPL-3.0.
 // Desktop patch 2026-12-17: live-preview skip prefers the visible native next-video button, confirms the card changed
 // or disappeared before counting, allows bounded retries per card/content signature, and falls back to ArrowDown.
+// Isolated R&D stability patch 2026-12-17 (GPL-3.0): keep the 6.3 desktop baseline above intact; route ad-marked live
+// cards through a separate controlled skip path, widen live detection only inside feed-live, and verify resolution
+// changes with bounded retry/backoff and downgrade on media failure. No new network endpoints, grants, or storage keys.
 
 (() => {
   if (window.top !== window.self) return;
@@ -647,6 +656,7 @@
     "douyin_ai_content",
     "douyin_ai_model",
     "douyin_ai_provider",
+    "douyin_ai_providers",
     "douyin_auto_clean_screen_enabled",
     "douyin_auto_like_enabled",
     "douyin_block_ai_contained_enabled",
@@ -656,6 +666,7 @@
     "douyin_block_fictional_enabled",
     "douyin_block_name_enabled",
     "douyin_block_personal_opinion_enabled",
+    "douyin_block_shopping_enabled",
     "douyin_block_tags_enabled",
     "douyin_blocked_keyword_scopes",
     "douyin_blocked_keywords",
@@ -789,6 +800,73 @@
     }
   };
 
+  // src/ai/AIProviders.js
+  var AI_PRESETS = {
+    ollama: { name: "Ollama", baseUrl: "http://localhost:11434/v1", model: "qwen3-vl:4b", apiKey: "" },
+    zhipu: { name: "\u667A\u8C31", baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.6v-flash", apiKey: "" },
+    basalt: { name: "BASALT", baseUrl: "http://127.0.0.1:8081/v1", model: "qwen4-35b-a3b", apiKey: "" }
+  };
+  function validateProvider({ name, baseUrl, model, apiKey }) {
+    if (!name || !model)
+      throw new Error("\u8BF7\u586B\u5199\u540D\u79F0\u548C\u89C6\u89C9\u6A21\u578B");
+    if (!/^https?:\/\//i.test(baseUrl) || !URL.canParse(baseUrl))
+      throw new Error("\u8BF7\u8F93\u5165\u5B8C\u6574\u7684 HTTP \u6216 HTTPS \u5730\u5740");
+    if ([AI_PRESETS.zhipu.baseUrl, AI_PRESETS.basalt.baseUrl].includes(baseUrl) && !apiKey) {
+      throw new Error("\u8BF7\u586B\u5199 API Key");
+    }
+  }
+  function postChat(url, headers, body) {
+    if (!["localhost", "127.0.0.1", "open.bigmodel.cn"].includes(url.hostname)) {
+      return fetch(url, { method: "POST", headers, body, signal: AbortSignal.timeout(6e4) });
+    }
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: "POST",
+        url: url.href,
+        headers,
+        data: body,
+        anonymous: true,
+        timeout: 6e4,
+        onload: (res) => resolve(new Response(res.responseText, { status: res.status })),
+        onerror: () => reject(new Error(`\u65E0\u6CD5\u8FDE\u63A5 ${url.origin}\uFF0C\u8BF7\u68C0\u67E5\u670D\u52A1\u548C\u6CB9\u7334\u8BBF\u95EE\u6743\u9650`)),
+        ontimeout: () => reject(new Error("AI \u8BF7\u6C42\u8D85\u65F6\uFF0860 \u79D2\uFF09"))
+      });
+    });
+  }
+  async function classifyImage(provider, content, imageUrl) {
+    validateProvider(provider);
+    const { model, baseUrl, apiKey } = provider;
+    const headers = { "Content-Type": "application/json" };
+    if (apiKey)
+      headers.Authorization = `Bearer ${apiKey}`;
+    const response = await postChat(new URL(`${baseUrl}/chat/completions`), headers, JSON.stringify({
+      model,
+      stream: false,
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: `\u8FD9\u662F${content}\u5417?\u56DE\u7B54\u300E\u662F\u300F\u6216\u8005\u300E\u4E0D\u662F\u300F,\u4E0D\u8981\u8BF4\u4EFB\u4F55\u591A\u4F59\u7684\u5B57\u7B26` },
+          { type: "image_url", image_url: { url: imageUrl } }
+        ]
+      }]
+    }));
+    if (!response.ok) {
+      const rawResponse = await response.text();
+      let error;
+      try {
+        error = JSON.parse(rawResponse).error;
+      } catch {
+      }
+      throw Object.assign(new Error((error == null ? void 0 : error.message) || rawResponse || `HTTP ${response.status}`), {
+        status: response.status,
+        code: error == null ? void 0 : error.code,
+        rawResponse
+      });
+    }
+    const result = await response.json();
+    return result.choices[0].message.content.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+  }
+
   // src/core/ConfigManager.js
   var ConfigManager = class {
     constructor() {
@@ -824,6 +902,7 @@
           blockTags: this.loadBlockTagsSetting(),
           blockAIGenerated: this.loadBlockAIGeneratedSetting(),
           blockAIContained: this.loadBlockAIContainedSetting(),
+          blockShopping: this.loadBlockShoppingSetting(),
           blockAIDeclared: this.loadBlockAIDeclaredSetting(),
           blockPersonalOpinion: this.loadBlockPersonalOpinionSetting(),
           blockFictional: this.loadBlockFictionalSetting()
@@ -838,12 +917,7 @@
           enabled: this.getDefaultEnabledState("aiPreference"),
           key: "aiPreference",
           content: this.loadAiContent(),
-          provider: this.loadAiProvider(),
-          // Ollama 配置
-          model: this.loadAiModel(),
-          // 智谱配置
-          zhipuApiKey: this.loadZhipuApiKey(),
-          zhipuModel: this.loadZhipuModel(),
+          ...this.loadAiProviders(),
           autoLike: this.loadAutoLikeSetting()
         },
         speedMode: {
@@ -994,17 +1068,32 @@
     loadAiContent() {
       return settingsStorage.getItem("douyin_ai_content") || "\u9732\u8138\u7684\u7F8E\u5973";
     }
-    loadAiProvider() {
-      return settingsStorage.getItem("douyin_ai_provider") || "ollama";
+    loadAiProviders() {
+      const saved = settingsStorage.getItem("douyin_ai_providers");
+      if (saved !== null)
+        return JSON.parse(saved);
+      const settings = {
+        activeProviderId: settingsStorage.getItem("douyin_ai_provider") || "ollama",
+        providers: [
+          {
+            ...AI_PRESETS.ollama,
+            id: "ollama",
+            model: settingsStorage.getItem("douyin_ai_model") || AI_PRESETS.ollama.model
+          },
+          {
+            ...AI_PRESETS.zhipu,
+            id: "zhipu",
+            model: settingsStorage.getItem("douyin_zhipu_model") || AI_PRESETS.zhipu.model,
+            apiKey: settingsStorage.getItem("douyin_zhipu_api_key") || ""
+          }
+        ]
+      };
+      settingsStorage.setItem("douyin_ai_providers", JSON.stringify(settings));
+      return settings;
     }
-    loadAiModel() {
-      return settingsStorage.getItem("douyin_ai_model") || "qwen3-vl:4b";
-    }
-    loadZhipuApiKey() {
-      return settingsStorage.getItem("douyin_zhipu_api_key") || "";
-    }
-    loadZhipuModel() {
-      return settingsStorage.getItem("douyin_zhipu_model") || "glm-4.6v-flash";
+    getAiProvider() {
+      const { providers, activeProviderId } = this.config.aiPreference;
+      return providers.find((provider) => provider.id === activeProviderId);
     }
     loadTargetResolution() {
       return settingsStorage.getItem("douyin_target_resolution") || "4K";
@@ -1057,21 +1146,10 @@
       this.config.aiPreference.content = content;
       settingsStorage.setItem("douyin_ai_content", content);
     }
-    saveAiProvider(provider) {
-      this.config.aiPreference.provider = provider;
-      settingsStorage.setItem("douyin_ai_provider", provider);
-    }
-    saveAiModel(model) {
-      this.config.aiPreference.model = model;
-      settingsStorage.setItem("douyin_ai_model", model);
-    }
-    saveZhipuApiKey(apiKey) {
-      this.config.aiPreference.zhipuApiKey = apiKey;
-      settingsStorage.setItem("douyin_zhipu_api_key", apiKey);
-    }
-    saveZhipuModel(model) {
-      this.config.aiPreference.zhipuModel = model;
-      settingsStorage.setItem("douyin_zhipu_model", model);
+    saveAiProviders(providers, activeProviderId) {
+      const settings = { providers, activeProviderId };
+      settingsStorage.setItem("douyin_ai_providers", JSON.stringify(settings));
+      Object.assign(this.config.aiPreference, settings);
     }
     saveTargetResolution(resolution) {
       this.config.onlyResolution.resolution = resolution;
@@ -1110,6 +1188,13 @@
     saveBlockAIContainedSetting(enabled) {
       this.config.blockKeywords.blockAIContained = enabled;
       settingsStorage.setItem("douyin_block_ai_contained_enabled", enabled.toString());
+    }
+    loadBlockShoppingSetting() {
+      return settingsStorage.getItem("douyin_block_shopping_enabled") === "true";
+    }
+    saveBlockShoppingSetting(enabled) {
+      this.config.blockKeywords.blockShopping = enabled;
+      settingsStorage.setItem("douyin_block_shopping_enabled", enabled.toString());
     }
     loadBlockAIDeclaredSetting() {
       return settingsStorage.getItem("douyin_block_ai_declared_enabled") === "true";
@@ -1189,7 +1274,8 @@
     adIndicator: 'svg[viewBox="0 0 30 16"]',
     videoElement: "video",
     videoDesc: '[data-e2e="video-desc"]',
-    officialContentIndicator: ".safetyBar"
+    officialContentIndicator: ".safetyBar",
+    shoppingAnchor: ".xgplayer-shop-anchor"
   };
 
   // src/utils/dom.js
@@ -1287,6 +1373,24 @@
       this.sendKeyEvent("ArrowDown");
       return "keydown";
     }
+    skipAdCard(reason, quiet = false) {
+      // 直播广告独立走原生下一条优先的受控路径；不触碰 v2.2.7 的 liveSkip 租约与统计。
+      const tip = `\u8DF3\u8FC7\u89C6\u9891\uFF0C\u539F\u56E0\uFF1A${reason}`;
+      if (reason && !quiet) {
+        this.notificationManager.showMessage(tip);
+      }
+      console.log(tip);
+      if (!document.body)
+        return "";
+      this.clearSkipCheck();
+      const nextButton = Array.from(document.querySelectorAll("[data-e2e='video-switch-next-arrow']")).find((el) => isElementInViewport(el) && !el.disabled && el.getAttribute("aria-disabled") !== "true");
+      if (nextButton) {
+        nextButton.click();
+        return "click";
+      }
+      this.sendKeyEvent("ArrowDown");
+      return "keydown";
+    }
     like() {
       this.notificationManager.showMessage("AI\u559C\u597D: \u2764\uFE0F \u81EA\u52A8\u70B9\u8D5E");
       if (this.statsTracker) {
@@ -1352,6 +1456,194 @@
       }, 500);
     }
   };
+
+  // src/ui/AIProviderDialog.js
+  function testImage() {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 128;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "red";
+    ctx.fillRect(0, 0, 128, 128);
+    return canvas.toDataURL("image/jpeg");
+  }
+  function showAIProviderDialog(ui, factory) {
+    const ai = ui.config.get("aiPreference");
+    const providers = [...ai.providers];
+    let activeId = ai.activeProviderId;
+    let editingId;
+    const presets = { ...AI_PRESETS, custom: { name: "", model: "", baseUrl: "", apiKey: "" } };
+    const content = `
+        <style>
+            .ai-preference-dialog {width:min(420px,90vw);max-height:88vh;overflow:auto;box-sizing:border-box;color:white;font-size:14px}
+            .ai-preference-dialog section {display:grid;gap:12px}
+            .ai-preference-dialog [hidden] {display:none!important}
+            .ai-preference-dialog .ai-row {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+            .ai-preference-dialog .ai-item {background:#ffffff0e;border-radius:8px;padding:10px;margin-bottom:6px}
+            .ai-preference-dialog button {cursor:pointer;color:white;background:#ffffff19;padding:5px 9px;border:0;border-radius:5px}
+            .ai-preference-dialog button:hover {background:#ffffff33}
+            .ai-preference-dialog button:disabled {opacity:.45;cursor:default}
+            .ai-preference-dialog input:not([type=radio],[type=checkbox]) {box-sizing:border-box;width:100%;padding:8px;margin-top:5px;background:#ffffff15;border:1px solid #ffffff40;color:white;border-radius:5px}
+            .ai-preference-dialog input {accent-color:#fe2c55}
+            .ai-preference-dialog small {display:block;color:#bbb;line-height:1.6;overflow-wrap:anywhere}
+        </style>
+        <section class="ai-main">
+            <div class="ai-row" style="justify-content:space-between">AI \u63D0\u4F9B\u5546<button class="ai-add">\uFF0B \u6DFB\u52A0\u63D0\u4F9B\u5546</button></div>
+            <div class="ai-list"></div>
+            <label>\u60F3\u770B\u4EC0\u4E48\u5185\u5BB9\uFF1F<input class="ai-content-input" placeholder="\u4F8B\u5982\uFF1A\u98CE\u666F\u3001\u732B\u54AA"></label>
+            <label><input type="checkbox" class="auto-like-checkbox"> \u5224\u5B9A\u4E3A\u559C\u6B22\u65F6\u81EA\u52A8\u70B9\u8D5E\uFF08Z \u952E\uFF09</label>
+        </section>
+        <section class="ai-editor" hidden>
+            <div class="ai-row">${Object.entries(presets).map(([id, p]) => `<button data-preset="${id}">${p.name || "\u81EA\u5B9A\u4E49"}</button>`).join("")}</div>
+            <label>\u540D\u79F0<input name="name"></label>
+            <label>Base URL<input name="baseUrl" placeholder="https://example.com/v1"></label>
+            <small>\u81EA\u52A8\u8FFD\u52A0 /chat/completions\u3002\u8BF7\u4EC5\u4F7F\u7528\u53EF\u4FE1\u5730\u5740\u3002</small>
+            <label>API Key\uFF08\u6309\u670D\u52A1\u8981\u6C42\u586B\u5199\uFF09<input name="apiKey" type="password" autocomplete="off"></label>
+            <small>\u5BC6\u94A5\u4EE5\u660E\u6587\u4FDD\u5B58\uFF0C\u5F00\u542F\u76EE\u5F55\u540C\u6B65\u540E\u4F1A\u5199\u5165\u8BBE\u7F6E\u6587\u4EF6\u3002</small>
+            <label>\u89C6\u89C9\u6A21\u578B<input name="model" list="ai-model-options"></label>
+            <datalist id="ai-model-options"></datalist>
+            <div class="ai-row"><button class="ai-test">\u6D4B\u8BD5\u8FDE\u63A5</button><button class="ai-guide">\u667A\u8C31\u6CE8\u518C\u6559\u7A0B</button></div>
+            <small class="ai-result" role="status"></small>
+            <div class="ai-row"><button class="ai-apply" style="background:#fe2c55">\u5E94\u7528\u5230\u5217\u8868</button><button class="ai-back">\u53D6\u6D88\u7F16\u8F91</button></div>
+        </section>
+        <small class="ai-error" role="alert" style="color:#ff8297"></small>
+    `;
+    const dialog = factory.createDialog("ai-preference-dialog", "\u8BBE\u7F6E AI \u559C\u597D", content, () => {
+      const contentValue = preference.value.trim();
+      const selected = providers.find((p) => p.id === activeId);
+      try {
+        if (!contentValue)
+          throw new Error("\u8BF7\u8F93\u5165\u60F3\u770B\u7684\u5185\u5BB9");
+        validateProvider(selected);
+      } catch (error) {
+        warning.textContent = error.message;
+        return false;
+      }
+      ui.config.saveAiProviders(providers, activeId);
+      ui.config.saveAiContent(contentValue);
+      ui.config.saveAutoLikeSetting(autoLike.checked);
+      ui.onAiSettingsSaved();
+      ui.notificationManager.showMessage(`\u{1F916} AI \u559C\u597D\u5DF2\u4FDD\u5B58 \xB7 ${selected.name}`);
+      return true;
+    });
+    if (!dialog)
+      return;
+    const find = (selector) => dialog.querySelector(selector);
+    const main = find(".ai-main");
+    const editor = find(".ai-editor");
+    const footer = find(".dialog-confirm").parentElement;
+    const list = find(".ai-list");
+    const preference = find(".ai-content-input");
+    const autoLike = find(".auto-like-checkbox");
+    const warning = find(".ai-error");
+    const result = find(".ai-result");
+    const test = find(".ai-test");
+    const fields = [...editor.querySelectorAll("input")];
+    preference.value = ai.content;
+    autoLike.checked = ai.autoLike;
+    find(".dialog-confirm").textContent = "\u4FDD\u5B58";
+    dialog.addEventListener("click", (e) => e.stopPropagation());
+    function renderList() {
+      editor.hidden = true;
+      main.hidden = footer.hidden = false;
+      warning.textContent = "";
+      list.replaceChildren();
+      for (const provider of providers) {
+        const row = document.createElement("div");
+        row.className = "ai-row ai-item";
+        row.innerHTML = `
+                <label class="ai-row" style="flex:1;min-width:0;cursor:pointer">
+                    <input type="radio" name="dy-ai-provider">
+                    <span style="flex:1;overflow-wrap:anywhere">${factory.escapeHtml(provider.name)}<small>${factory.escapeHtml(provider.model)}</small></span>
+                </label>
+                <button class="edit">\u7F16\u8F91</button><button class="remove">\u5220\u9664</button>`;
+        const radio = row.querySelector("input");
+        radio.checked = provider.id === activeId;
+        radio.onchange = () => {
+          activeId = provider.id;
+          warning.textContent = "";
+        };
+        row.querySelector(".edit").onclick = () => openEditor(provider);
+        const remove = row.querySelector(".remove");
+        remove.disabled = providers.length === 1;
+        if (remove.disabled)
+          remove.title = "\u8BF7\u81F3\u5C11\u4FDD\u7559\u4E00\u4E2A\u63D0\u4F9B\u5546";
+        remove.onclick = () => {
+          providers.splice(providers.indexOf(provider), 1);
+          if (activeId === provider.id)
+            activeId = providers[0].id;
+          renderList();
+        };
+        list.append(row);
+      }
+    }
+    function updateHints() {
+      const url = find("[name=baseUrl]").value.trim().replace(/\/+$/, "");
+      const models = {
+        [AI_PRESETS.ollama.baseUrl]: ["qwen3-vl:4b", "qwen2.5vl:7b"],
+        [AI_PRESETS.zhipu.baseUrl]: ["glm-4.6v-flash", "glm-4.6v-flashx", "glm-4.6v"],
+        [AI_PRESETS.basalt.baseUrl]: [AI_PRESETS.basalt.model]
+      };
+      find("#ai-model-options").replaceChildren(...(models[url] || []).map((model) => new Option(model, model)));
+      find(".ai-guide").hidden = url !== AI_PRESETS.zhipu.baseUrl;
+      warning.textContent = result.textContent = "";
+    }
+    function fill(provider) {
+      for (const field of fields)
+        field.value = provider[field.name];
+      updateHints();
+    }
+    function openEditor(provider) {
+      editingId = provider.id;
+      main.hidden = footer.hidden = true;
+      editor.hidden = false;
+      fill(provider);
+    }
+    function readProvider() {
+      const provider = Object.fromEntries(fields.map((field) => [field.name, field.value.trim()]));
+      provider.baseUrl = provider.baseUrl.replace(/\/+$/, "");
+      validateProvider(provider);
+      return provider;
+    }
+    find(".ai-add").onclick = () => openEditor(presets.custom);
+    find(".ai-back").onclick = renderList;
+    find(".ai-guide").onclick = () => factory.showZhipuGuideDialog();
+    for (const button of editor.querySelectorAll("[data-preset]")) {
+      button.onclick = () => fill(presets[button.dataset.preset]);
+    }
+    editor.oninput = updateHints;
+    find(".ai-apply").onclick = () => {
+      try {
+        const provider = readProvider();
+        if (editingId) {
+          providers[providers.findIndex((p) => p.id === editingId)] = { ...provider, id: editingId };
+        } else {
+          activeId = crypto.randomUUID();
+          providers.push({ ...provider, id: activeId });
+        }
+        renderList();
+      } catch (error) {
+        warning.textContent = error.message;
+      }
+    };
+    test.onclick = async () => {
+      warning.textContent = "";
+      test.disabled = true;
+      result.textContent = "\u6B63\u5728\u53D1\u9001\u7EAF\u7EA2\u8272\u6D4B\u8BD5\u56FE\u7247\u2026";
+      try {
+        const answer = await classifyImage(readProvider(), "\u7EA2\u8272\u56FE\u7247", testImage());
+        if (answer !== "\u662F" && answer !== "\u4E0D\u662F")
+          throw new Error(`\u6A21\u578B\u672A\u6309\u8981\u6C42\u56DE\u7B54\u201C\u662F\u201D\u6216\u201C\u4E0D\u662F\u201D\uFF1A${answer}`);
+        if (result.textContent)
+          result.textContent = answer === "\u662F" ? "\u8FDE\u63A5\u6210\u529F\uFF0C\u56FE\u7247\u8BC6\u522B\u6B63\u786E" : "\u5DF2\u8FDE\u63A5\uFF0C\u6A21\u578B\u672A\u6B63\u786E\u8BC6\u522B\u7EA2\u8272\u56FE\u7247";
+      } catch (error) {
+        if (result.textContent)
+          result.textContent = error.message;
+      } finally {
+        test.disabled = false;
+      }
+    };
+    renderList();
+  }
 
   // src/stats/StatsTracker.js
   var StatsTracker = class {
@@ -1485,11 +1777,11 @@
   };
 
   // src/ui/UIManager.js
-  var UIFactory = class _UIFactory {
+  var UIFactory = class {
     static escapeHtml(value) {
       return String(value != null ? value : "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     }
-    static buildZhipuErrorDetails(errorDetails = {}) {
+    static buildAiErrorDetails(errorDetails = {}) {
       const rows = [];
       if (errorDetails.status) {
         rows.push(`
@@ -1727,7 +2019,7 @@
       });
     }
     // 错误提示弹窗，根据服务商显示不同内容
-    static showErrorDialog(provider = "ollama", errorDetails = null) {
+    static showErrorDialog(providerName, errorDetails) {
       const dialog = document.createElement("div");
       dialog.className = "error-dialog-" + Date.now();
       dialog.style.cssText = `
@@ -1749,99 +2041,13 @@
                 box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
             `;
-      if (provider === "zhipu") {
-        const errorDetailsHtml = this.buildZhipuErrorDetails(errorDetails);
-        const zhipuErrorContent = errorDetailsHtml || `
-                    <div style="background: rgba(254,44,85,0.08); border: 1px solid rgba(254,44,85,0.25); padding: 15px; border-radius: 8px; margin-bottom: 20px;">
-                        <div style="color: rgba(255,255,255,0.8); line-height: 1.6;">\u672A\u83B7\u53D6\u5230\u5177\u4F53\u62A5\u9519\u5185\u5BB9</div>
-                    </div>
-                `;
-        dialog.innerHTML = `
-                    <div style="text-align: center; margin-bottom: 20px;">
-                        <div style="font-size: 32px; margin-bottom: 10px;">\u26A0\uFE0F \u667A\u8C31 API \u8C03\u7528\u5931\u8D25</div>
-                        <p style="color: #aaa; font-size: 13px;">\u4EE5\u4E0B\u4E3A\u63A5\u53E3\u8FD4\u56DE\u7684\u5177\u4F53\u62A5\u9519\u4FE1\u606F</p>
-                    </div>
-
-                    ${zhipuErrorContent}
-
-                    <div style="text-align: center;">
-                        <button class="zhipu-guide-btn" style="
-                            background: transparent;
-                            color: #fe2c55;
-                            border: 1px solid #fe2c55;
-                            padding: 8px 20px;
-                            border-radius: 6px;
-                            cursor: pointer;
-                            font-size: 13px;
-                            margin-right: 10px;
-                        ">\u67E5\u770B\u6CE8\u518C\u6559\u7A0B</button>
-                        <button class="error-dialog-close" style="
-                            background: #fe2c55;
-                            color: white;
-                            border: none;
-                            padding: 8px 20px;
-                            border-radius: 6px;
-                            cursor: pointer;
-                            font-size: 13px;
-                        ">\u5173\u95ED</button>
-                    </div>
-                `;
-      } else {
-        const commonStyle = `background: rgba(255, 255, 255, 0.1); padding: 8px; border-radius: 4px; font-family: monospace; margin: 5px 0; display: block; user-select: text;`;
-        const h3Style = `color: #fe2c55; margin: 15px 0 8px 0; font-size: 15px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 5px;`;
-        dialog.innerHTML = `
-                    <div style="text-align: center; margin-bottom: 20px;">
-                        <div style="font-size: 32px; margin-bottom: 10px;">\u26A0\uFE0F \u8FDE\u63A5\u5931\u8D25</div>
-                        <p style="color: #aaa; font-size: 13px;">\u8BF7\u786E\u4FDD <a href="https://ollama.com/" target="_blank" style="color: #fe2c55;">Ollama</a> \u5DF2\u8FD0\u884C\u5E76\u914D\u7F6E\u8DE8\u57DF\u8BBF\u95EE</p>
-                    </div>
-
-                    <div style="background: rgba(0,0,0,0.3); padding: 15px; border-radius: 8px; margin-bottom: 20px;">
-                        <h3 style="${h3Style}">\u{1F5A5}\uFE0F Windows \u914D\u7F6E</h3>
-                        <ol style="padding-left: 20px; margin: 0; line-height: 1.6;">
-                            <li>\u6253\u5F00 <strong>\u63A7\u5236\u9762\u677F</strong> -> \u7CFB\u7EDF -> \u9AD8\u7EA7\u7CFB\u7EDF\u8BBE\u7F6E -> \u73AF\u5883\u53D8\u91CF</li>
-                            <li>\u5728 <strong>\u7528\u6237\u53D8\u91CF</strong> \u70B9\u51FB\u65B0\u5EFA\uFF0C\u6DFB\u52A0\u4E24\u4E2A\u53D8\u91CF\uFF1A
-                                <div style="${commonStyle}">
-                                    OLLAMA_HOST = 0.0.0.0<br>
-                                    OLLAMA_ORIGINS = *
-                                </div>
-                            </li>
-                            <li>\u70B9\u51FB\u786E\u5B9A\u4FDD\u5B58\uFF0C\u91CD\u542F Ollama</li>
-                        </ol>
-
-                        <h3 style="${h3Style}">\u{1F34E} macOS \u914D\u7F6E</h3>
-                        <div style="margin-bottom: 5px;">\u6253\u5F00\u7EC8\u7AEF\u8FD0\u884C\u4EE5\u4E0B\u547D\u4EE4\uFF0C\u7136\u540E\u91CD\u542F Ollama\uFF1A</div>
-                        <code style="${commonStyle}">
-                            launchctl setenv OLLAMA_HOST "0.0.0.0"<br>
-                            launchctl setenv OLLAMA_ORIGINS "*"
-                        </code>
-
-                        <h3 style="${h3Style}">\u{1F427} Linux (systemd) \u914D\u7F6E</h3>
-                        <div style="margin-bottom: 5px;">1. \u7F16\u8F91\u670D\u52A1\u914D\u7F6E: <code style="background:rgba(255,255,255,0.1); px-1">sudo systemctl edit ollama.service</code></div>
-                        <div style="margin-bottom: 5px;">2. \u5728 <code style="color:#aaa">[Service]</code> \u4E0B\u65B9\u6DFB\u52A0\uFF1A</div>
-                        <code style="${commonStyle}">
-                            [Service]<br>
-                            Environment="OLLAMA_HOST=0.0.0.0"<br>
-                            Environment="OLLAMA_ORIGINS=*"
-                        </code>
-                        <div style="margin-top: 5px;">3. \u91CD\u542F\u670D\u52A1: <code style="background:rgba(255,255,255,0.1); px-1">sudo systemctl daemon-reload && sudo systemctl restart ollama</code></div>
-                    </div>
-
-                    <div style="text-align: center;">
-                        <div class="error-dialog-close" style="margin-top: 10px; font-size: 14px; color: #fe2c55; cursor: pointer; text-decoration: underline;">\u5173\u95ED</div>
-                    </div>
-                `;
-      }
+      dialog.innerHTML = `
+                <div style="font-size:18px;margin-bottom:16px">\u26A0\uFE0F ${this.escapeHtml(providerName)} \u8C03\u7528\u5931\u8D25\uFF0CAI \u559C\u597D\u5DF2\u5173\u95ED</div>
+                ${this.buildAiErrorDetails(errorDetails)}
+                <button class="error-dialog-close" style="color:white;background:#fe2c55;padding:6px 20px;border:0;border-radius:5px;cursor:pointer">\u5173\u95ED</button>
+            `;
       document.body.appendChild(dialog);
-      dialog.querySelector(".error-dialog-close").addEventListener("click", () => {
-        dialog.remove();
-      });
-      const guideBtn = dialog.querySelector(".zhipu-guide-btn");
-      if (guideBtn) {
-        guideBtn.addEventListener("click", () => {
-          dialog.remove();
-          _UIFactory.showZhipuGuideDialog();
-        });
-      }
+      dialog.querySelector(".error-dialog-close").onclick = () => dialog.remove();
       dialog.addEventListener("click", (e) => {
         if (e.target === dialog)
           dialog.remove();
@@ -2724,188 +2930,16 @@
       });
     }
     showAiPreferenceDialog() {
-      const aiConfig = this.config.get("aiPreference");
-      const currentContent = aiConfig.content;
-      const currentProvider = aiConfig.provider;
-      const currentOllamaModel = aiConfig.model;
-      const currentZhipuApiKey = aiConfig.zhipuApiKey;
-      const currentZhipuModel = aiConfig.zhipuModel;
-      const autoLikeEnabled = aiConfig.autoLike;
-      const zhipuModels = [
-        { value: "glm-4.6v-flash", label: "GLM-4.6V-Flash (\u514D\u8D39, \u9AD8\u5CF0\u671F\u4E0D\u7A33\u5B9A)" },
-        { value: "glm-4.6v-flashx", label: "GLM-4.6V-FlashX (\u4ED8\u8D39,\u6BD4GLM-4.6V\u54CD\u5E94\u5FEB)" },
-        { value: "glm-4.6v", label: "GLM-4.6V (\u4ED8\u8D39)" }
-      ];
-      const isZhipuCustomModel = !zhipuModels.some((m) => m.value === currentZhipuModel);
-      const ollamaModels = ["qwen3-vl:4b", "qwen2.5vl:7b"];
-      const isOllamaCustomModel = !ollamaModels.includes(currentOllamaModel);
-      const selectStyle = `width: 100%; padding: 8px; background: rgba(255, 255, 255, 0.1); color: white; border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 4px; appearance: none; cursor: pointer;`;
-      const inputStyle = `width: 100%; padding: 8px; background: rgba(255, 255, 255, 0.1); color: white; border: 1px solid rgba(255, 255, 255, 0.3); border-radius: 4px;`;
-      const labelStyle = `color: rgba(255, 255, 255, 0.7); font-size: 12px; display: block; margin-bottom: 5px;`;
-      const content = `
-                <!-- \u60F3\u770B\u7684\u5185\u5BB9 -->
-                <div style="margin-bottom: 15px;">
-                    <label style="${labelStyle}">\u60F3\u770B\u4EC0\u4E48\u5185\u5BB9\uFF1F\uFF08\u4F8B\u5982\uFF1A\u9732\u8138\u7684\u7F8E\u5973\u3001\u732B\u54AA\uFF09</label>
-                    <input type="text" class="ai-content-input" value="${currentContent}" placeholder="\u8F93\u5165\u4F60\u60F3\u770B\u7684\u5185\u5BB9" style="${inputStyle}">
-                </div>
-
-                <!-- \u670D\u52A1\u5546\u9009\u62E9 -->
-                <div style="margin-bottom: 15px;">
-                    <label style="${labelStyle}">AI\u670D\u52A1\u5546</label>
-                    <div style="position: relative;">
-                        <select class="ai-provider-select" style="${selectStyle}">
-                            <option value="ollama" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentProvider === "ollama" ? "selected" : ""}>Ollama (\u672C\u5730\u90E8\u7F72\uFF0C\u63A8\u8350)</option>
-                            <option value="zhipu" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentProvider === "zhipu" ? "selected" : ""}>\u667A\u8C31AI (\u5728\u7EBF)</option>
-                        </select>
-                        <span style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: rgba(255, 255, 255, 0.5);">\u25BC</span>
-                    </div>
-                </div>
-
-                <!-- Ollama \u914D\u7F6E\u533A\u57DF -->
-                <div class="ollama-config-section" style="display: ${currentProvider === "ollama" ? "block" : "none"}; padding: 15px; background: rgba(255, 255, 255, 0.03); border-radius: 8px; margin-bottom: 15px;">
-                    <label style="${labelStyle}">Ollama \u6A21\u578B\u9009\u62E9</label>
-                    <div style="position: relative;">
-                        <select class="ollama-model-select" style="${selectStyle}">
-                            <option value="qwen3-vl:4b" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentOllamaModel === "qwen3-vl:4b" ? "selected" : ""}>qwen3-vl:4b (\u63A8\u8350)</option>
-                            <option value="qwen2.5vl:7b" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentOllamaModel === "qwen2.5vl:7b" ? "selected" : ""}>qwen2.5vl:7b</option>
-                            <option value="custom" style="background: rgba(0, 0, 0, 0.9); color: white;" ${isOllamaCustomModel ? "selected" : ""}>\u81EA\u5B9A\u4E49\u6A21\u578B</option>
-                        </select>
-                        <span style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: rgba(255, 255, 255, 0.5);">\u25BC</span>
-                    </div>
-                    <input type="text" class="ollama-model-input" value="${isOllamaCustomModel ? currentOllamaModel : ""}" placeholder="\u8F93\u5165\u81EA\u5B9A\u4E49\u6A21\u578B\u540D\u79F0"
-                        style="${inputStyle} margin-top: 10px; display: ${isOllamaCustomModel ? "block" : "none"};">
-                    <div style="color: rgba(255, 255, 255, 0.5); font-size: 11px; margin-top: 10px;">
-                        \u63D0\u793A\uFF1A\u9700\u8981\u5B89\u88C5 <a href="https://ollama.com/" target="_blank" style="color: #fe2c55; text-decoration: underline;">Ollama</a> \u5E76\u4E0B\u8F7D\u89C6\u89C9\u6A21\u578B
-                    </div>
-                </div>
-
-                <!-- \u667A\u8C31\u914D\u7F6E\u533A\u57DF -->
-                <div class="zhipu-config-section" style="display: ${currentProvider === "zhipu" ? "block" : "none"}; padding: 15px; background: rgba(255, 255, 255, 0.03); border-radius: 8px; margin-bottom: 15px;">
-                    <label style="${labelStyle}">API Key</label>
-                    <input type="password" class="zhipu-apikey-input" value="${currentZhipuApiKey}" placeholder="\u8F93\u5165\u667A\u8C31 API Key" style="${inputStyle}">
-                    <div style="color: rgba(255, 255, 255, 0.5); font-size: 11px; margin-top: 8px;">
-                        \u524D\u5F80 <a href="https://www.bigmodel.cn/invite?icode=GrgfvImGKwdq1i6nWogBXQZ3c5owLmCCcMQXWcJRS8E%3D" target="_blank" style="color: #fe2c55; text-decoration: underline;">\u667A\u8C31</a> \u6CE8\u518C\u83B7\u53D6\u514D\u8D39 API Key\uFF0C
-                        <span class="zhipu-guide-trigger" style="color: #fe2c55; cursor: pointer; text-decoration: underline;">\u67E5\u770B\u6559\u7A0B</span>
-                    </div>
-
-                    <label style="${labelStyle} margin-top: 15px;">\u6A21\u578B\u9009\u62E9</label>
-                    <div style="position: relative;">
-                        <select class="zhipu-model-select" style="${selectStyle}">
-                            ${zhipuModels.map((m) => `<option value="${m.value}" style="background: rgba(0, 0, 0, 0.9); color: white;" ${currentZhipuModel === m.value ? "selected" : ""}>${m.label}</option>`).join("")}
-                            <option value="custom" style="background: rgba(0, 0, 0, 0.9); color: white;" ${isZhipuCustomModel ? "selected" : ""}>\u81EA\u5B9A\u4E49\u6A21\u578B</option>
-                        </select>
-                        <span style="position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; color: rgba(255, 255, 255, 0.5);">\u25BC</span>
-                    </div>
-                    <input type="text" class="zhipu-model-input" value="${isZhipuCustomModel ? currentZhipuModel : ""}" placeholder="\u8F93\u5165\u81EA\u5B9A\u4E49\u6A21\u578B\u540D\u79F0"
-                        style="${inputStyle} margin-top: 10px; display: ${isZhipuCustomModel ? "block" : "none"};">
-                    <div style="color: rgba(255, 255, 255, 0.5); font-size: 11px; margin-top: 10px; line-height: 1.7;">
-                        <div>\u65E0\u8D44\u6E90\u5305\u65F6\u81EA\u52A8\u6309\u76EE\u5F55\u4EF7\u6263\u667A\u8C31\u7684\u8D26\u6237\u4F59\u989D</div>
-                        <div style="margin-top: 6px;">\u63A8\u8350\u7279\u60E0\u4E13\u533A\u7684\u8FD9\u4E24\u4E2A\u5957\u9910</div>
-                        <div>GLM-4.6V-FlashX\uFF1A2.9 \u5143 / 1000 \u4E07 token</div>
-                        <div>GLM-4.6V\uFF1A5.9 \u5143 / 1000 \u4E07 token</div>
-                        <div style="margin-top: 6px;">\u8FD9\u662F\u6211\u5728 2026 \u5E74 3 \u6708 12 \u65E5\u770B\u5230\u7684\u6D3B\u52A8\u63A8\u8350\uFF0C\u6D3B\u52A8\u53EF\u80FD\u53D8\u5316\u3002</div>
-                        <div>\u5982\u53D8\u5316\u8BF7\u81EA\u884C\u67E5\u9605\u667A\u8C31\u5B98\u65B9\u6587\u6863\uFF0C\u9009\u62E9\u65B0\u7684\u6A21\u578B\u6216\u4F18\u60E0\u5957\u9910\u3002</div>
-                    </div>
-                </div>
-
-                <!-- \u81EA\u52A8\u70B9\u8D5E\u9009\u9879 -->
-                <div style="margin-bottom: 15px; padding: 10px; background: rgba(255, 255, 255, 0.05); border-radius: 6px;">
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
-                        <input type="checkbox" class="auto-like-checkbox" ${autoLikeEnabled ? "checked" : ""} style="margin-right: 8px; transform: scale(1.2);">
-                        AI\u5224\u5B9A\u4E3A\u559C\u6B22\u7684\u5185\u5BB9\u5C06\u81EA\u52A8\u70B9\u8D5E\uFF08Z\u952E\uFF09
-                    </label>
-                    <div style="color: rgba(255, 255, 255, 0.5); font-size: 11px; margin-top: 5px; margin-left: 24px;">
-                        \u5E2E\u52A9\u6296\u97F3\u7B97\u6CD5\u4E86\u89E3\u4F60\u559C\u6B22\u6B64\u7C7B\u5185\u5BB9
-                    </div>
-                </div>
-            `;
-      const dialog = UIFactory.createDialog("ai-preference-dialog", "\u8BBE\u7F6EAI\u559C\u597D", content, () => {
-        const contentInput = dialog.querySelector(".ai-content-input");
-        const providerSelect2 = dialog.querySelector(".ai-provider-select");
-        const autoLikeCheckbox = dialog.querySelector(".auto-like-checkbox");
-        const contentValue = contentInput.value.trim();
-        const providerValue = providerSelect2.value;
-        if (!contentValue) {
-          alert("\u8BF7\u8F93\u5165\u60F3\u770B\u7684\u5185\u5BB9");
-          return false;
-        }
-        if (providerValue === "zhipu") {
-          const apiKeyInput = dialog.querySelector(".zhipu-apikey-input");
-          const zhipuModelSelect2 = dialog.querySelector(".zhipu-model-select");
-          const zhipuModelInput2 = dialog.querySelector(".zhipu-model-input");
-          const apiKey = apiKeyInput.value.trim();
-          if (!apiKey) {
-            alert("\u8BF7\u8F93\u5165\u667A\u8C31 API Key\n\n\u{1F449} \u524D\u5F80\u667A\u8C31\u5F00\u653E\u5E73\u53F0\u514D\u8D39\u6CE8\u518C\u83B7\u53D6");
-            UIFactory.showZhipuGuideDialog();
-            return false;
-          }
-          let zhipuModel = zhipuModelSelect2.value === "custom" ? zhipuModelInput2.value.trim() : zhipuModelSelect2.value;
-          if (!zhipuModel) {
-            alert("\u8BF7\u9009\u62E9\u6216\u8F93\u5165\u6A21\u578B\u540D\u79F0");
-            return false;
-          }
-          this.config.saveZhipuApiKey(apiKey);
-          this.config.saveZhipuModel(zhipuModel);
-        } else {
-          const ollamaModelSelect2 = dialog.querySelector(".ollama-model-select");
-          const ollamaModelInput2 = dialog.querySelector(".ollama-model-input");
-          let ollamaModel = ollamaModelSelect2.value === "custom" ? ollamaModelInput2.value.trim() : ollamaModelSelect2.value;
-          if (!ollamaModel) {
-            alert("\u8BF7\u9009\u62E9\u6216\u8F93\u5165\u6A21\u578B\u540D\u79F0");
-            return false;
-          }
-          this.config.saveAiModel(ollamaModel);
-        }
-        this.config.saveAiContent(contentValue);
-        this.config.saveAiProvider(providerValue);
-        this.config.saveAutoLikeSetting(autoLikeCheckbox.checked);
-        const providerName = providerValue === "zhipu" ? "\u667A\u8C31AI" : "Ollama";
-        this.notificationManager.showMessage(`\u{1F916} AI\u559C\u597D: \u5DF2\u5207\u6362\u5230 ${providerName}`);
-        return true;
-      });
-      if (!dialog)
-        return;
-      const providerSelect = dialog.querySelector(".ai-provider-select");
-      const ollamaSection = dialog.querySelector(".ollama-config-section");
-      const zhipuSection = dialog.querySelector(".zhipu-config-section");
-      providerSelect.addEventListener("change", (e) => {
-        const isZhipu = e.target.value === "zhipu";
-        ollamaSection.style.display = isZhipu ? "none" : "block";
-        zhipuSection.style.display = isZhipu ? "block" : "none";
-        if (isZhipu) {
-          const apiKeyInput = dialog.querySelector(".zhipu-apikey-input");
-          if (!apiKeyInput.value.trim()) {
-            UIFactory.showZhipuGuideDialog();
-          }
-        }
-      });
-      const ollamaModelSelect = dialog.querySelector(".ollama-model-select");
-      const ollamaModelInput = dialog.querySelector(".ollama-model-input");
-      ollamaModelSelect.addEventListener("change", (e) => {
-        ollamaModelInput.style.display = e.target.value === "custom" ? "block" : "none";
-        if (e.target.value !== "custom")
-          ollamaModelInput.value = "";
-      });
-      const zhipuModelSelect = dialog.querySelector(".zhipu-model-select");
-      const zhipuModelInput = dialog.querySelector(".zhipu-model-input");
-      zhipuModelSelect.addEventListener("change", (e) => {
-        zhipuModelInput.style.display = e.target.value === "custom" ? "block" : "none";
-        if (e.target.value !== "custom")
-          zhipuModelInput.value = "";
-      });
-      const guideTrigger = dialog.querySelector(".zhipu-guide-trigger");
-      if (guideTrigger) {
-        guideTrigger.addEventListener("click", (e) => {
-          e.stopPropagation();
-          UIFactory.showZhipuGuideDialog();
-        });
-      }
-      dialog.querySelector(".auto-like-checkbox").addEventListener("click", (e) => {
-        e.stopPropagation();
-      });
+      showAIProviderDialog(this, UIFactory);
     }
     showKeywordDialog() {
       const blockConfig = this.config.get("blockKeywords");
+      const scopeLabels = { name: "\u540D\u79F0", desc: "\u7B80\u4ECB", tags: "\u6807\u7B7E" };
+      const globalScopes = {
+        name: blockConfig.blockName,
+        desc: blockConfig.blockDesc,
+        tags: blockConfig.blockTags
+      };
       const keywords = blockConfig.keywords;
       let tempKeywords = [...keywords];
       let tempKeywordScopes = Object.fromEntries(tempKeywords.map((keyword) => [
@@ -2926,29 +2960,20 @@
                                 <button data-index="${index}" class="delete-keyword" style="padding: 5px 10px; background: #ff4757;
                                         color: white; border: none; border-radius: 4px; cursor: pointer;">\u5220\u9664</button>
                             </div>
-                            <div style="display: flex; align-items: center; gap: 14px; margin-top: 8px;
+                            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 8px;
                                    padding-left: 2px; color: rgba(255, 255, 255, 0.78); font-size: 12px;">
-                                <label style="display: inline-flex; align-items: center; cursor: pointer;">
-                                    <input type="checkbox" data-index="${index}" data-scope="name"
-                                           class="keyword-scope-checkbox" ${tempKeywordScopes[keyword].name ? "checked" : ""}
-                                           style="margin-right: 4px;">
-                                    \u540D\u79F0
-                                </label>
-                                <label style="display: inline-flex; align-items: center; cursor: pointer;">
-                                    <input type="checkbox" data-index="${index}" data-scope="desc"
-                                           class="keyword-scope-checkbox" ${tempKeywordScopes[keyword].desc ? "checked" : ""}
-                                           style="margin-right: 4px;">
-                                    \u7B80\u4ECB
-                                </label>
-                                <label style="display: inline-flex; align-items: center; cursor: pointer;">
-                                    <input type="checkbox" data-index="${index}" data-scope="tags"
-                                           class="keyword-scope-checkbox" ${tempKeywordScopes[keyword].tags ? "checked" : ""}
-                                           style="margin-right: 4px;">
-                                    \u6807\u7B7E
-                                </label>
+                                ${Object.entries(scopeLabels).map(([scope, label]) => `
+                                    <label style="display: inline-flex; align-items: center;
+                                           ${globalScopes[scope] ? "cursor: pointer;" : "opacity: 0.6; cursor: not-allowed;"}">
+                                        <input type="checkbox" data-index="${index}" data-scope="${scope}"
+                                               class="keyword-scope-checkbox" ${tempKeywordScopes[keyword][scope] ? "checked" : ""}
+                                               ${globalScopes[scope] ? "" : "disabled"} style="margin-right: 4px;">
+                                        ${label}${globalScopes[scope] ? "" : "\uFF08\u5168\u5C40\u5DF2\u5173\u95ED\uFF09"}
+                                    </label>
+                                `).join("")}
                             </div>
                         </div>
-                    `).join("");
+                    `).reverse().join("");
         container.onclick = (e) => {
           if (e.target.classList.contains("delete-keyword")) {
             e.stopPropagation();
@@ -2971,11 +2996,9 @@
         };
       };
       const pressREnabled = this.config.get("blockKeywords").pressR;
-      const blockNameEnabled = this.config.get("blockKeywords").blockName;
-      const blockDescEnabled = this.config.get("blockKeywords").blockDesc;
-      const blockTagsEnabled = this.config.get("blockKeywords").blockTags;
       const blockAIGeneratedEnabled = this.config.get("blockKeywords").blockAIGenerated;
       const blockAIContainedEnabled = this.config.get("blockKeywords").blockAIContained;
+      const blockShoppingEnabled = this.config.get("blockKeywords").blockShopping;
       const blockAIDeclaredEnabled = this.config.get("blockKeywords").blockAIDeclared;
       const blockPersonalOpinionEnabled = this.config.get("blockKeywords").blockPersonalOpinion;
       const blockFictionalEnabled = this.config.get("blockKeywords").blockFictional;
@@ -3027,25 +3050,27 @@
                                style="margin-right: 8px; transform: scale(1.2);">
                         \u4F5C\u54C1\u542B AI \u751F\u6210\u5185\u5BB9
                     </label>
+                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
+                        <input type="checkbox" class="block-shopping-checkbox" ${blockShoppingEnabled ? "checked" : ""}
+                               style="margin-right: 8px; transform: scale(1.2);">
+                        \u8D2D\u7269\u6807\u7B7E
+                    </label>
                 </div>
 
                 <div style="margin-bottom: 15px; padding: 10px; background: rgba(255, 255, 255, 0.05); border-radius: 6px;">
-                    <div style="color: rgba(255, 255, 255, 0.7); font-size: 12px; margin-bottom: 8px;">\u5173\u952E\u5B57\u68C0\u6D4B\u8303\u56F4\uFF1A</div>
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px; margin-bottom: 6px;">
-                        <input type="checkbox" class="block-name-checkbox" ${blockNameEnabled ? "checked" : ""}
-                               style="margin-right: 8px; transform: scale(1.2);">
-                        \u5C4F\u853D\u540D\u79F0\uFF08\u8D26\u53F7\u6635\u79F0\uFF09
-                    </label>
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px; margin-bottom: 6px;">
-                        <input type="checkbox" class="block-desc-checkbox" ${blockDescEnabled ? "checked" : ""}
-                               style="margin-right: 8px; transform: scale(1.2);">
-                        \u5C4F\u853D\u7B80\u4ECB\uFF08\u89C6\u9891\u63CF\u8FF0\u6587\u6848\uFF09
-                    </label>
-                    <label style="display: flex; align-items: center; cursor: pointer; color: white; font-size: 13px;">
-                        <input type="checkbox" class="block-tags-checkbox" ${blockTagsEnabled ? "checked" : ""}
-                               style="margin-right: 8px; transform: scale(1.2);">
-                        \u5C4F\u853D\u6807\u7B7E\uFF08#\u8BDD\u9898\u6807\u7B7E\uFF09
-                    </label>
+                    <div style="color: rgba(255, 255, 255, 0.7); font-size: 12px; margin-bottom: 8px;">\u5168\u5C40\u5173\u952E\u5B57\u68C0\u6D4B\u8303\u56F4</div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 8px 14px; color: white; font-size: 13px;">
+                        ${Object.entries(scopeLabels).map(([scope, label]) => `
+                            <label style="display: inline-flex; align-items: center; cursor: pointer;">
+                                <input type="checkbox" class="global-keyword-scope-checkbox" data-scope="${scope}"
+                                       ${globalScopes[scope] ? "checked" : ""} style="margin-right: 4px;">
+                                ${label}
+                            </label>
+                        `).join("")}
+                    </div>
+                    <div style="margin-top: 8px; color: rgba(255, 255, 255, 0.7); font-size: 12px;">
+                        \u5173\u95ED\u67D0\u4E2A\u8303\u56F4\u540E\uFF0C\u6240\u6709\u5173\u952E\u5B57\u5728\u8BE5\u8303\u56F4\u5185\u6682\u505C\u68C0\u6D4B\uFF0C\u539F\u6709\u52FE\u9009\u4F1A\u4FDD\u7559\u3002
+                    </div>
                 </div>
 
                 <div style="display: flex; gap: 10px; margin-bottom: 10px;">
@@ -3060,21 +3085,20 @@
             `;
       const dialog = UIFactory.createDialog("keyword-setting-dialog", "\u5185\u5BB9\u5C4F\u853D\u8BBE\u7F6E", content, () => {
         const pressRCheckbox = dialog.querySelector(".press-r-checkbox");
-        const blockNameCheckbox = dialog.querySelector(".block-name-checkbox");
-        const blockDescCheckbox = dialog.querySelector(".block-desc-checkbox");
-        const blockTagsCheckbox = dialog.querySelector(".block-tags-checkbox");
         const blockAIGeneratedCheckbox = dialog.querySelector(".block-ai-generated-checkbox");
         const blockAIContainedCheckbox = dialog.querySelector(".block-ai-contained-checkbox");
+        const blockShoppingCheckbox = dialog.querySelector(".block-shopping-checkbox");
         const blockAIDeclaredCheckbox = dialog.querySelector(".block-ai-declared-checkbox");
         const blockPersonalOpinionCheckbox = dialog.querySelector(".block-personal-opinion-checkbox");
         const blockFictionalCheckbox = dialog.querySelector(".block-fictional-checkbox");
         this.config.saveKeywords(tempKeywords, tempKeywordScopes);
+        this.config.saveBlockNameSetting(globalScopes.name);
+        this.config.saveBlockDescSetting(globalScopes.desc);
+        this.config.saveBlockTagsSetting(globalScopes.tags);
         this.config.savePressRSetting(pressRCheckbox.checked);
-        this.config.saveBlockNameSetting(blockNameCheckbox.checked);
-        this.config.saveBlockDescSetting(blockDescCheckbox.checked);
-        this.config.saveBlockTagsSetting(blockTagsCheckbox.checked);
         this.config.saveBlockAIGeneratedSetting(blockAIGeneratedCheckbox.checked);
         this.config.saveBlockAIContainedSetting(blockAIContainedCheckbox.checked);
+        this.config.saveBlockShoppingSetting(blockShoppingCheckbox.checked);
         this.config.saveBlockAIDeclaredSetting(blockAIDeclaredCheckbox.checked);
         this.config.saveBlockPersonalOpinionSetting(blockPersonalOpinionCheckbox.checked);
         this.config.saveBlockFictionalSetting(blockFictionalCheckbox.checked);
@@ -3084,6 +3108,13 @@
       dialog.style.maxHeight = "85vh";
       dialog.style.overflowY = "auto";
       dialog.style.boxSizing = "border-box";
+      for (const checkbox of dialog.querySelectorAll(".global-keyword-scope-checkbox")) {
+        checkbox.addEventListener("click", (e) => e.stopPropagation());
+        checkbox.addEventListener("change", () => {
+          globalScopes[checkbox.dataset.scope] = checkbox.checked;
+          updateList();
+        });
+      }
       const addKeyword = () => {
         const input = dialog.querySelector(".keyword-input");
         const keyword = input.value.trim();
@@ -3091,6 +3122,7 @@
           tempKeywords.push(keyword);
           tempKeywordScopes[keyword] = createDefaultKeywordScopes();
           updateList();
+          dialog.querySelector(".keyword-list").scrollTop = 0;
           input.value = "";
         }
       };
@@ -3108,15 +3140,6 @@
         e.stopPropagation();
       });
       dialog.querySelector(".press-r-checkbox").addEventListener("click", (e) => {
-        e.stopPropagation();
-      });
-      dialog.querySelector(".block-name-checkbox").addEventListener("click", (e) => {
-        e.stopPropagation();
-      });
-      dialog.querySelector(".block-desc-checkbox").addEventListener("click", (e) => {
-        e.stopPropagation();
-      });
-      dialog.querySelector(".block-tags-checkbox").addEventListener("click", (e) => {
         e.stopPropagation();
       });
       dialog.querySelector(".block-ai-generated-checkbox").addEventListener("click", (e) => {
@@ -3178,7 +3201,6 @@
     constructor(videoController, config) {
       this.videoController = videoController;
       this.config = config;
-      this.API_URL = "http://localhost:11434/api/generate";
       this.checkSchedule = [0, 1e3, 2500, 4e3, 6e3, 8e3];
       this.requestEpoch = 0;
       this.reset();
@@ -3210,15 +3232,16 @@
       this.isProcessing = true;
       const epoch = this.requestEpoch;
       const videoKey = this.videoController.getCurrentVideoKey();
+      const provider = this.config.getAiProvider();
       try {
-        const base64Image = await this.captureFrame(videoEl, container);
+        const imageUrl = await this.captureFrame(videoEl, container);
         if (!this.isCurrentRequest(epoch, videoKey))
           return;
-        if (!base64Image) {
+        if (!imageUrl) {
           console.log("\u3010AI\u68C0\u6D4B\u3011\u622A\u56FE\u4E3A\u7A7A\uFF0C\u7B49\u5F85\u4E0B\u4E00\u8F6E\u91CD\u8BD5");
           return;
         }
-        const aiResponse = await this.callAI(base64Image);
+        const aiResponse = await classifyImage(provider, this.config.get("aiPreference").content, imageUrl);
         if (!this.isCurrentRequest(epoch, videoKey))
           return;
         this.handleResponse(aiResponse);
@@ -3227,8 +3250,7 @@
         if (!this.isCurrentRequest(epoch, videoKey))
           return;
         console.error("AI\u5224\u65AD\u529F\u80FD\u51FA\u9519:", error);
-        const provider = this.config.get("aiPreference").provider;
-        UIFactory.showErrorDialog(provider, this.extractErrorDetails(provider, error));
+        UIFactory.showErrorDialog(provider.name, error);
         this.config.setEnabled("aiPreference", false);
         UIManager.updateToggleButtons("ai-preference-button", false);
         this.stopChecking = true;
@@ -3260,7 +3282,7 @@
       canvas.height = targetHeight;
       const ctx = canvas.getContext("2d");
       ctx.drawImage(videoEl, 0, 0, targetWidth, targetHeight);
-      return canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+      return canvas.toDataURL("image/jpeg", 0.8);
     }
     async captureImageFrame(videoEl, container = null) {
       var _a;
@@ -3292,7 +3314,7 @@
         canvas.width = targetWidth;
         canvas.height = targetHeight;
         canvas.getContext("2d").drawImage(img, 0, 0, targetWidth, targetHeight);
-        return canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+        return canvas.toDataURL("image/jpeg", 0.8);
       } catch (e) {
         console.log("\u3010AI\u68C0\u6D4B\u3011\u56FE\u96C6\u622A\u56FE\u5931\u8D25:", e.message);
         return null;
@@ -3306,98 +3328,6 @@
         img.onerror = () => reject(new Error("\u56FE\u7247\u52A0\u8F7D\u5931\u8D25(\u53EF\u80FDCORS\u53D7\u9650)"));
         img.src = url;
       });
-    }
-    // 根据服务商选择调用方式
-    async callAI(base64Image) {
-      const provider = this.config.get("aiPreference").provider;
-      if (provider === "zhipu") {
-        return await this.callZhipuAI(base64Image);
-      } else {
-        return await this.callOllamaAI(base64Image);
-      }
-    }
-    // Ollama 本地 API 调用
-    async callOllamaAI(base64Image) {
-      var _a;
-      const content = this.config.get("aiPreference").content;
-      const model = this.config.get("aiPreference").model;
-      const response = await fetch(this.API_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model,
-          prompt: `\u8FD9\u662F${content}\u5417?\u56DE\u7B54\u300E\u662F\u300F\u6216\u8005\u300E\u4E0D\u662F\u300F,\u4E0D\u8981\u8BF4\u4EFB\u4F55\u591A\u4F59\u7684\u5B57\u7B26`,
-          images: [base64Image],
-          stream: false
-        })
-      });
-      if (!response.ok) {
-        throw new Error(`Ollama\u8BF7\u6C42\u5931\u8D25: ${response.status}`);
-      }
-      const result = await response.json();
-      return (_a = result.response) == null ? void 0 : _a.trim();
-    }
-    // 智谱 API 调用
-    async callZhipuAI(base64Image) {
-      var _a, _b, _c, _d;
-      const content = this.config.get("aiPreference").content;
-      const zhipuModel = this.config.get("aiPreference").zhipuModel;
-      const apiKey = this.config.get("aiPreference").zhipuApiKey;
-      if (!apiKey) {
-        throw new Error("\u667A\u8C31 API Key \u672A\u914D\u7F6E");
-      }
-      const response = await fetch("https://open.bigmodel.cn/api/paas/v4/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: zhipuModel,
-          messages: [{
-            role: "user",
-            content: [
-              { type: "text", text: `\u8FD9\u662F${content}\u5417?\u56DE\u7B54\u300E\u662F\u300F\u6216\u8005\u300E\u4E0D\u662F\u300F,\u4E0D\u8981\u8BF4\u4EFB\u4F55\u591A\u4F59\u7684\u5B57\u7B26` },
-              { type: "image_url", image_url: { url: base64Image } }
-            ]
-          }],
-          stream: false
-        })
-      });
-      if (!response.ok) {
-        const errorText = await response.text();
-        let errorData = null;
-        try {
-          errorData = JSON.parse(errorText);
-        } catch (_) {
-          errorData = null;
-        }
-        const apiError = errorData == null ? void 0 : errorData.error;
-        const error = new Error(`\u667A\u8C31\u8BF7\u6C42\u5931\u8D25: ${response.status}${(apiError == null ? void 0 : apiError.code) ? ` (${apiError.code})` : ""} - ${(apiError == null ? void 0 : apiError.message) || errorText}`);
-        error.provider = "zhipu";
-        error.status = response.status;
-        error.apiCode = (apiError == null ? void 0 : apiError.code) || "";
-        error.apiMessage = (apiError == null ? void 0 : apiError.message) || "";
-        error.rawResponse = errorText;
-        throw error;
-      }
-      const result = await response.json();
-      let answer = ((_d = (_c = (_b = (_a = result.choices) == null ? void 0 : _a[0]) == null ? void 0 : _b.message) == null ? void 0 : _c.content) == null ? void 0 : _d.trim()) || "";
-      answer = answer.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
-      return answer;
-    }
-    extractErrorDetails(provider, error) {
-      if (provider === "zhipu") {
-        return {
-          status: (error == null ? void 0 : error.status) || "",
-          code: (error == null ? void 0 : error.apiCode) || "",
-          message: (error == null ? void 0 : error.apiMessage) || (error == null ? void 0 : error.message) || "\u672A\u77E5\u9519\u8BEF",
-          rawResponse: (error == null ? void 0 : error.rawResponse) || ""
-        };
-      }
-      return {
-        message: (error == null ? void 0 : error.message) || "\u672A\u77E5\u9519\u8BEF"
-      };
     }
     handleResponse(aiResponse) {
       const content = this.config.get("aiPreference").content;
@@ -3434,8 +3364,21 @@
     { key: "blockFictional", text: "\u865A\u6784\u6F14\u7ECE\uFF0C\u4EC5\u4F9B\u5A31\u4E50", reason: "\u865A\u6784\u6F14\u7ECE\u5185\u5BB9" },
     { key: "blockAIGenerated", text: "\u7591\u4F3C\u4F7F\u7528\u4E86AI\u751F\u6210\u6280\u672F\uFF0C\u8BF7\u8C28\u614E\u7504\u522B", reason: "\u7591\u4F3C AI \u751F\u6210\u5185\u5BB9" },
     { key: "blockAIContained", text: "\u4F5C\u54C1\u542BAI\u751F\u6210\u5185\u5BB9", reason: "\u4F5C\u54C1\u542B AI \u751F\u6210\u5185\u5BB9" },
-    { key: "blockAIDeclared", text: "\u5185\u5BB9\u7531AI\u751F\u6210", reason: "\u4F5C\u8005\u58F0\u660E\u7684 AI \u751F\u6210\u5185\u5BB9" }
+    { key: "blockAIDeclared", text: "\u5185\u5BB9\u7531AI\u751F\u6210", reason: "\u4F5C\u8005\u58F0\u660E\u7684 AI \u751F\u6210\u5185\u5BB9" },
+    { key: "blockShopping", selector: SELECTORS.shoppingAnchor, reason: "\u8D2D\u7269\u6807\u7B7E" }
   ];
+  // 推荐流画质的有限状态参数。点击不等于生效：看到新媒体源且 selected 稳定保持才锁定；
+  // 超时先短退避、第二次超时后冷却 30 秒；同视频同档建立媒体基线后再重建 2 次或
+  // 已武装的 video error（2/3/4）即拉黑该档并尝试下一兼容档。
+  var QUALITY_VERIFY_TIMEOUT_MS = 1500;
+  var QUALITY_VERIFY_CONFIRM_MS = 250;
+  var QUALITY_COOLDOWN_MS = 30000;
+  var QUALITY_RETRY_BACKOFF_MS = 1000;
+  var QUALITY_MAX_REBUILDS = 2;
+  var QUALITY_MAX_PROBE_ATTEMPTS = 3;
+  var QUALITY_MAX_CONFIRM_TIMEOUTS = 3;
+  var QUALITY_TARGET_WAIT_MS = 1500;
+  var QUALITY_MAX_FAILURE_HISTORY = 16;
   var VideoDetectionStrategies = class {
     constructor(config, videoController, notificationManager, statsTracker = null) {
       this.config = config;
@@ -3444,10 +3387,241 @@
       this.statsTracker = statsTracker;
       this.resolutionSkipped = false;
       this.officialContentHandled = false;
+      // 按视频键保留失败档位（有界 FIFO）；切回同一视频也不会再次升到已知坏档。
+      this.resolutionFailures = /* @__PURE__ */ new Map();
+      this.resolutionVideoBound = null;
+      this.resolutionErrorHandler = (event) => {
+        const state = this.resolutionState;
+        if (!state) {
+          return;
+        }
+        const target = event && (event.target || event.currentTarget) || this.resolutionVideoBound;
+        const errorCode = Number(target && target.error && target.error.code || (event && event.errorCode) || 0);
+        if (errorCode === 1) {
+          // ABORTED 可由主动释放 src 产生，明确忽略并清掉之前尚未消费的 pending。
+          state.errorPending = false;
+          state.errorPendingCode = 0;
+          return;
+        }
+        const active = state.phase === "probing" || state.phase === "verifying" || state.phase === "locked" || state.phase === "observing";
+        if (state.armed && active) {
+          state.errorPending = true;
+          state.errorPendingCode = errorCode;
+        }
+      };
+      this.resolutionState = this.createResolutionState();
     }
     reset() {
       this.resolutionSkipped = false;
       this.officialContentHandled = false;
+      this.resetResolutionState();
+    }
+    createResolutionState() {
+      return {
+        phase: "idle",
+        container: null,
+        videoKey: "",
+        mode: "",
+        configuredTarget: "",
+        targetLabel: "",
+        attempts: 0,
+        timeouts: 0,
+        clickedAt: 0,
+        deadlineAt: 0,
+        verifyingAt: 0,
+        retryAt: 0,
+        rebuilds: 0,
+        trackedVideo: null,
+        probedVideo: null,
+        lastSource: "",
+        armed: false,
+        probeDispatched: false,
+        errorPending: false,
+        errorPendingCode: 0,
+        targetMissingAt: null,
+        // 仅 4K 确认后按旧行为关闭 autoHighRes；本视频仍监控并允许降档，新视频即恢复开关语义。
+        autoSessionActive: false,
+        cooldownNoticeKey: "",
+        exhaustedNotified: false,
+        lastFailureReason: ""
+      };
+    }
+    detachResolutionVideo() {
+      const videoEl = this.resolutionVideoBound;
+      if (videoEl && typeof videoEl.removeEventListener === "function") {
+        videoEl.removeEventListener("error", this.resolutionErrorHandler);
+      }
+      this.resolutionVideoBound = null;
+    }
+    resetResolutionState() {
+      this.detachResolutionVideo();
+      this.resolutionState = this.createResolutionState();
+    }
+    handleManualAutoHighResToggle(enabled) {
+      // 只由公共 gear API 的显式操作调用。内部 4K 确认只 config.setEnabled，不走这里，
+      // 因而内部自动关闭仍可监控降档；用户手动 true/false 都会取消会话豁免并重建状态。
+      const state = this.resolutionState;
+      if (state.mode === "auto" || state.autoSessionActive) {
+        this.resetResolutionState();
+      }
+    }
+    bindResolutionVideo(videoEl) {
+      if (this.resolutionVideoBound === videoEl) {
+        return;
+      }
+      this.detachResolutionVideo();
+      this.resolutionVideoBound = videoEl || null;
+      if (videoEl && typeof videoEl.addEventListener === "function") {
+        videoEl.addEventListener("error", this.resolutionErrorHandler);
+      }
+    }
+    getResolutionVideoSource(videoEl) {
+      if (!videoEl) {
+        return "";
+      }
+      return String(videoEl.currentSrc || videoEl.src || (typeof videoEl.getAttribute === "function" ? videoEl.getAttribute("src") : "") || "");
+    }
+    getFailedResolutionTiers(videoKey) {
+      return this.resolutionFailures.get(videoKey) || /* @__PURE__ */ new Set();
+    }
+    rememberResolutionFailure(videoKey, label) {
+      let failed = this.resolutionFailures.get(videoKey);
+      if (failed) {
+        this.resolutionFailures.delete(videoKey);
+      } else {
+        failed = /* @__PURE__ */ new Set();
+      }
+      failed.add(label);
+      this.resolutionFailures.set(videoKey, failed);
+      while (this.resolutionFailures.size > QUALITY_MAX_FAILURE_HISTORY) {
+        this.resolutionFailures.delete(this.resolutionFailures.keys().next().value);
+      }
+    }
+    getResolutionOptions(container) {
+      const priorityOrder = ["4K", "2K", "1080P", "720P", "540P", "\u667A\u80FD"];
+      return Array.from(container.querySelectorAll(SELECTORS.resolutionOptions)).map((el) => {
+        const text = el.textContent.trim().toUpperCase();
+        return {
+          element: el,
+          text,
+          priority: priorityOrder.findIndex((p) => text.includes(p))
+        };
+      }).filter((opt) => opt.priority !== -1).sort((a, b) => a.priority - b.priority);
+    }
+    releaseResolutionVideo(videoEl) {
+      // 切档前释放旧解码源，避免旧 src 与新档位重建竞争。只操作现有 <video>，不发请求。
+      if (!videoEl) {
+        return;
+      }
+      if (typeof videoEl.pause === "function") {
+        videoEl.pause();
+      }
+      if (typeof videoEl.removeAttribute === "function") {
+        videoEl.removeAttribute("src");
+      } else if ("src" in videoEl) {
+        videoEl.src = "";
+      }
+      if (typeof videoEl.load === "function") {
+        videoEl.load();
+      }
+    }
+    backoffResolutionProbe(state, now, targetLabel) {
+      state.timeouts++;
+      const circuitOpen = state.timeouts >= QUALITY_MAX_CONFIRM_TIMEOUTS || state.attempts >= QUALITY_MAX_PROBE_ATTEMPTS;
+      if (circuitOpen) {
+        // 熔断：本视频/档位不再主动 pause/removeAttribute/load/click，避免永久无效的原生档位无限循环。
+        const hadTrustedMedia = state.armed === true;
+        const trackedVideo = state.trackedVideo || state.probedVideo;
+        state.lastFailureReason = "confirmation-timeout";
+        state.probeDispatched = false;
+        state.probedVideo = null;
+        state.rebuilds = 0;
+        state.errorPending = false;
+        state.errorPendingCode = 0;
+        state.verifyingAt = 0;
+        state.retryAt = Number.POSITIVE_INFINITY;
+        state.targetMissingAt = null;
+        if (state.mode === "auto") {
+          // 仅观察：若熔断时仍有已武装媒体，只保留其 error 监听，真实 2/3/4 错误仍可安全降档；
+          // 没有可信媒体时只停手，绝不把清源带来的空 src/ABORTED 噪声当降档依据。
+          state.phase = "observing";
+          state.trackedVideo = trackedVideo;
+          if (!hadTrustedMedia) {
+            state.armed = false;
+            state.lastSource = "";
+          }
+          if (!state.exhaustedNotified) {
+            state.exhaustedNotified = true;
+            this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: \u591A\u6B21\u672A\u80FD\u786E\u8BA4 ${targetLabel} \u751F\u6548\uFF0C\u5DF2\u505C\u6B62\u81EA\u52A8\u5207\u6362\u5E76\u4FDD\u7559\u5F53\u524D\u64AD\u653E`);
+          }
+          return true;
+        }
+        state.phase = "exhausted";
+        state.armed = false;
+        state.trackedVideo = null;
+        state.lastSource = "";
+        if (!this.resolutionSkipped) {
+          this.videoController.skip(`\u{1F4FA} \u5206\u8FA8\u7387\u7B5B\u9009\uFF1A\u591A\u6B21\u672A\u80FD\u786E\u8BA4 ${targetLabel} \u751F\u6548`);
+          this.resolutionSkipped = true;
+        }
+        return true;
+      }
+      state.phase = "idle";
+      state.retryAt = now + (state.timeouts >= 2 ? QUALITY_COOLDOWN_MS : QUALITY_RETRY_BACKOFF_MS);
+      state.probeDispatched = false;
+      state.probedVideo = null;
+      state.trackedVideo = null;
+      state.lastSource = "";
+      state.armed = false;
+      state.rebuilds = 0;
+      state.errorPending = false;
+      state.errorPendingCode = 0;
+      state.targetMissingAt = null;
+      state.verifyingAt = 0;
+      if (state.timeouts >= 2 && state.cooldownNoticeKey !== targetLabel) {
+        state.cooldownNoticeKey = targetLabel;
+        this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: ${targetLabel} \u5C1A\u672A\u786E\u8BA4\u751F\u6548\uFF0C\u5DF2\u51B7\u5374 30 \u79D2`);
+      }
+      return true;
+    }
+    probeResolutionOption(state, videoEl, option, now) {
+      state.phase = "probing";
+      state.targetLabel = option.text;
+      state.attempts++;
+      state.clickedAt = now;
+      state.deadlineAt = now + QUALITY_VERIFY_TIMEOUT_MS;
+      state.verifyingAt = 0;
+      state.rebuilds = 0;
+      state.errorPending = false;
+      state.errorPendingCode = 0;
+      state.armed = false;
+      state.probeDispatched = true;
+      state.targetMissingAt = null;
+      state.probedVideo = videoEl || null;
+      state.trackedVideo = videoEl || null;
+      state.lastSource = "";
+      // 先释放旧 src，再向原生档位项发出一次点击；下一 tick 只读观察，不连续点。
+      this.releaseResolutionVideo(videoEl);
+      option.element.click();
+      return true;
+    }
+    lockResolutionTier(state, mode, targetLabel, now) {
+      state.phase = "locked";
+      state.targetLabel = targetLabel;
+      state.verifyingAt = now;
+      state.errorPending = false;
+      this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u786E\u8BA4 ${targetLabel} \u6863\u4F4D\u751F\u6548`);
+      if (mode === "auto" && targetLabel.includes("4K") && !state.autoSessionActive) {
+        if (this.config.isEnabled("autoHighRes")) {
+          this.config.setEnabled("autoHighRes", false);
+          if (typeof UIManager !== "undefined" && typeof UIManager.updateToggleButtons === "function") {
+            UIManager.updateToggleButtons("auto-high-resolution-button", false);
+          }
+          state.autoSessionActive = true;
+          this.notificationManager.showMessage("\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u9501\u5B9A4K\uFF0C\u81EA\u52A8\u5207\u6362\u5DF2\u5173\u95ED");
+        }
+      }
+      return false;
     }
     checkOfficialContent(container) {
       if (this.officialContentHandled)
@@ -3458,7 +3632,7 @@
       if (!OFFICIAL_CONTENT_RULES.some((rule) => blockConfig[rule.key]))
         return false;
       const labels = Array.from(container.querySelectorAll(SELECTORS.officialContentIndicator)).map((element) => element.textContent.replace(/\s+/g, "").replace(/^作者声明：/, ""));
-      const matchedRule = OFFICIAL_CONTENT_RULES.find((rule) => blockConfig[rule.key] && labels.includes(rule.text));
+      const matchedRule = OFFICIAL_CONTENT_RULES.find((rule) => blockConfig[rule.key] && (rule.selector ? container.querySelector(rule.selector) : labels.includes(rule.text)));
       if (!matchedRule)
         return false;
       this.officialContentHandled = true;
@@ -3541,50 +3715,277 @@
       return false;
     }
     checkResolution(container) {
-      if (!this.config.isEnabled("autoHighRes") && !this.config.isEnabled("onlyResolution"))
+      const onlyEnabled = this.config.isEnabled("onlyResolution");
+      const autoEnabled = this.config.isEnabled("autoHighRes");
+      const previous = this.resolutionState;
+      // 4K 锁定后按旧行为关闭开关，但仍完成本视频的故障降级；换视频时 reset() 清掉会话豁免。
+      const resumeAutoSession = !onlyEnabled && !autoEnabled && previous.autoSessionActive === true;
+      if (!onlyEnabled && !autoEnabled && !resumeAutoSession) {
+        if (previous.container || this.resolutionVideoBound) {
+          this.resetResolutionState();
+        }
         return false;
-      const priorityOrder = ["4K", "2K", "1080P", "720P", "540P", "\u667A\u80FD"];
-      const options = Array.from(container.querySelectorAll(SELECTORS.resolutionOptions)).map((el) => {
-        const text = el.textContent.trim().toUpperCase();
-        return {
-          element: el,
-          text,
-          priority: priorityOrder.findIndex((p) => text.includes(p))
-        };
-      }).filter((opt) => opt.priority !== -1).sort((a, b) => a.priority - b.priority);
-      if (this.config.isEnabled("onlyResolution")) {
-        const targetResolution = this.config.get("onlyResolution").resolution.toUpperCase();
-        const hasTarget = options.some((opt) => opt.text.includes(targetResolution));
-        if (!hasTarget) {
+      }
+      const mode = onlyEnabled ? "only" : "auto";
+      const videoEl = container.querySelector(SELECTORS.videoElement);
+      const videoKey = getVideoIdentity(container, videoEl);
+      if (!videoKey) {
+        return false;
+      }
+      let state = this.resolutionState;
+      const configuredTarget = onlyEnabled ? this.config.get("onlyResolution").resolution.toUpperCase() : "";
+      if (state.container !== container || state.videoKey !== videoKey || state.mode !== mode || (mode === "only" && state.configuredTarget !== configuredTarget)) {
+        this.resetResolutionState();
+        state = this.resolutionState;
+        state.container = container;
+        state.videoKey = videoKey;
+        state.mode = mode;
+        state.configuredTarget = configuredTarget;
+      }
+      this.bindResolutionVideo(videoEl);
+      const now = performance.now();
+      const options = this.getResolutionOptions(container);
+      let failed = this.getFailedResolutionTiers(videoKey);
+      if (state.phase === "probing" || state.phase === "verifying" || state.phase === "locked" || state.phase === "observing") {
+        if (state.phase === "observing") {
+          if (videoEl && state.trackedVideo && videoEl !== state.trackedVideo) {
+            // 终态不主动动媒体；若播放器自己换了元素，只重置观察基线，不继承旧元素的 pending。
+            state.armed = false;
+            state.trackedVideo = videoEl;
+            state.lastSource = "";
+            state.errorPending = false;
+            state.errorPendingCode = 0;
+          }
+          if (!videoEl && state.armed) {
+            state.armed = false;
+            state.lastSource = "";
+            state.errorPending = false;
+            state.errorPendingCode = 0;
+          }
+          if (!state.armed && videoEl && state.trackedVideo === videoEl) {
+            const lateSource = this.getResolutionVideoSource(videoEl);
+            if (lateSource) {
+              // 被动观察：只有播放器自行发布了非空媒体源才武装；空 src 下的释放噪声永不触发失败。
+              state.armed = true;
+              state.lastSource = lateSource;
+              state.rebuilds = 0;
+              state.errorPending = false;
+              state.errorPendingCode = 0;
+            }
+          }
+        }
+        if (state.probeDispatched) {
+          const wasArmed = state.armed;
+          if (videoEl && state.trackedVideo !== videoEl) {
+            // 首次出现的新实例只是本档的媒体基线；之后每次换元素才计一次重建。
+            if (wasArmed) {
+              state.rebuilds++;
+            }
+            state.trackedVideo = videoEl;
+            state.lastSource = this.getResolutionVideoSource(videoEl);
+            state.armed = true;
+            state.errorPending = false;
+            if (!wasArmed && state.phase === "verifying") {
+              state.verifyingAt = now;
+            }
+          } else if (videoEl && state.armed) {
+            const source = this.getResolutionVideoSource(videoEl);
+            if (source && !state.lastSource) {
+              state.lastSource = source;
+              if (state.phase === "verifying") {
+                state.verifyingAt = now;
+              }
+            } else if (source && source !== state.lastSource) {
+              state.lastSource = source;
+              state.rebuilds++;
+            }
+          } else if (videoEl && !state.armed) {
+            const source = this.getResolutionVideoSource(videoEl);
+            if (source) {
+              // 切档后首次拿到新媒体源只建立基线；随后同视频同档再重建 2 次才降档。
+              state.rebuilds = 0;
+              state.trackedVideo = videoEl;
+              state.lastSource = source;
+              state.armed = true;
+              state.errorPending = false;
+              if (state.phase === "verifying") {
+                state.verifyingAt = now;
+              }
+            }
+          }
+        }
+        let failureReason = "";
+        if (state.armed) {
+          const mediaError = videoEl && videoEl.error;
+          const errorCode = Number(mediaError && mediaError.code) || 0;
+          if (mediaError && errorCode !== 1) {
+            failureReason = errorCode === 3 ? "decode-error" : errorCode === 4 ? "src-error" : `video-error${errorCode ? `:${errorCode}` : ""}`;
+          } else if (mediaError && errorCode === 1) {
+            // 即使监听曾设置 pending，读取到 ABORTED 也必须忽略并清除，不能落入泛化 video-error。
+            state.errorPending = false;
+            state.errorPendingCode = 0;
+          } else if (state.errorPending && state.errorPendingCode !== 1) {
+            failureReason = "video-error";
+          }
+        } else {
+          state.errorPending = false;
+          state.errorPendingCode = 0;
+        }
+        if (!failureReason && state.rebuilds >= QUALITY_MAX_REBUILDS) {
+          failureReason = "rebuild-limit";
+        }
+        if (failureReason) {
+          const failedLabel = state.targetLabel;
+          if (failedLabel) {
+            this.rememberResolutionFailure(videoKey, failedLabel);
+            failed = this.getFailedResolutionTiers(videoKey);
+            console.warn("[enhancer][resolution]", { videoKey, failedTier: failedLabel, reason: failureReason, rebuilds: state.rebuilds, failedTiers: Array.from(failed) });
+          }
+          state.lastFailureReason = failureReason;
+          state.phase = "idle";
+          state.probeDispatched = false;
+          state.probedVideo = null;
+          state.trackedVideo = null;
+          state.lastSource = "";
+          state.armed = false;
+          state.rebuilds = 0;
+          state.errorPending = false;
+          state.errorPendingCode = 0;
+          state.targetMissingAt = null;
+          state.timeouts = 0;
+          state.retryAt = 0;
+          state.cooldownNoticeKey = "";
+          state.exhaustedNotified = false;
+          state.targetLabel = "";
+          state.attempts = 0;
+          if (mode === "only" && failedLabel && failedLabel.includes(configuredTarget)) {
+            if (!this.resolutionSkipped) {
+              this.videoController.skip(`\u{1F4FA} \u5206\u8FA8\u7387\u7B5B\u9009\uFF1A${configuredTarget} \u65E0\u6CD5\u64AD\u653E`);
+              this.resolutionSkipped = true;
+            }
+            state.phase = "exhausted";
+            return true;
+          }
+        }
+      }
+      if (state.phase === "observing") {
+        // 熔断后的终态：不再主动 pause/load/click；仅 armed 的真实同一媒体可继续触发上面的安全降级。
+        return true;
+      }
+      if (state.phase === "locked") {
+        const lockedOption = options.find((opt) => opt.text === state.targetLabel);
+        if (lockedOption && lockedOption.element.classList.contains("selected")) {
+          return false;
+        }
+        if (options.length > 0) {
+          // 档位指示回落：锁定失效，但不许每 tick 连点；走同一条退避预算。
+          return this.backoffResolutionProbe(state, now, state.targetLabel);
+        }
+        return false;
+      }
+      if (state.phase === "probing" || state.phase === "verifying") {
+        const targetOption = options.find((opt) => opt.text === state.targetLabel);
+        if (targetOption && targetOption.element.classList.contains("selected")) {
+          if (!state.armed || !state.lastSource) {
+            // 只有 selected 标记、尚无新媒体实例/源不算生效；继续等待，超时后按同一预算退避。
+            if (now >= state.deadlineAt) {
+              return this.backoffResolutionProbe(state, now, state.targetLabel);
+            }
+            return true;
+          }
+          if (state.phase === "probing") {
+            state.phase = "verifying";
+            state.verifyingAt = now;
+            return true;
+          }
+          if (now - state.verifyingAt >= QUALITY_VERIFY_CONFIRM_MS) {
+            return this.lockResolutionTier(state, mode, state.targetLabel, now);
+          }
+          return true;
+        }
+        if (state.phase === "verifying") {
+          if (state.attempts > 0) {
+            state.phase = "probing";
+          } else {
+            return this.backoffResolutionProbe(state, now, state.targetLabel);
+          }
+        }
+        if (now >= state.deadlineAt) {
+          return this.backoffResolutionProbe(state, now, state.targetLabel);
+        }
+        return true;
+      }
+      if (state.phase === "exhausted") {
+        return true;
+      }
+      if (now < state.retryAt) {
+        return true;
+      }
+      // autoHighRes 菜单尚未挂载时保持等待，不据此降档；onlyResolution 则在下面有界等待后按目标不存在处理。
+      if (options.length === 0 && mode !== "only") {
+        return false;
+      }
+      let targetOption = null;
+      if (mode === "only") {
+        const candidates = options.filter((opt) => opt.text.includes(configuredTarget));
+        if (candidates.length === 0) {
+          // 菜单为空或只有非目标项：给原生播放器 QUALITY_TARGET_WAIT_MS 挂载目标的窗口，之后照常过滤并跳出。
+          if (state.targetMissingAt === null) {
+            state.targetMissingAt = now;
+          }
+          if (now - state.targetMissingAt < QUALITY_TARGET_WAIT_MS) {
+            return true;
+          }
+          state.targetMissingAt = null;
           if (!this.resolutionSkipped) {
-            this.videoController.skip(`\u{1F4FA} \u5206\u8FA8\u7387\u7B5B\u9009\uFF1A\u975E ${targetResolution} \u5206\u8FA8\u7387`);
+            this.videoController.skip(`\u{1F4FA} \u5206\u8FA8\u7387\u7B5B\u9009\uFF1A\u975E ${configuredTarget} \u5206\u8FA8\u7387`);
             this.resolutionSkipped = true;
           }
+          state.phase = "exhausted";
           return true;
         }
-        const targetOption = options.find((opt) => opt.text.includes(targetResolution));
-        if (targetOption && !targetOption.element.classList.contains("selected")) {
-          targetOption.element.click();
-          this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u5207\u6362\u81F3 ${targetResolution}`);
+        targetOption = candidates.find((opt) => !failed.has(opt.text)) || null;
+        if (!targetOption) {
+          state.targetMissingAt = null;
+          if (!this.resolutionSkipped) {
+            this.videoController.skip(`\u{1F4FA} \u5206\u8FA8\u7387\u7B5B\u9009\uFF1A\u975E ${configuredTarget} \u5206\u8FA8\u7387`);
+            this.resolutionSkipped = true;
+          }
+          state.phase = "exhausted";
           return true;
         }
-        return false;
-      }
-      if (this.config.isEnabled("autoHighRes")) {
-        if (options.length > 0 && !options[0].element.classList.contains("selected")) {
-          const bestOption = options[0];
-          bestOption.element.click();
-          const resolutionText = bestOption.element.textContent.trim();
-          this.notificationManager.showMessage(`\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u5207\u6362\u81F3\u6700\u9AD8\u6863 ${resolutionText}`);
-          if (bestOption.text.includes("4K")) {
-            this.config.setEnabled("autoHighRes", false);
-            UIManager.updateToggleButtons("auto-high-resolution-button", false);
-            this.notificationManager.showMessage("\u{1F4FA} \u5206\u8FA8\u7387: \u5DF2\u9501\u5B9A4K\uFF0C\u81EA\u52A8\u5207\u6362\u5DF2\u5173\u95ED");
+      } else {
+        targetOption = options.find((opt) => !failed.has(opt.text)) || null;
+        if (!targetOption) {
+          state.phase = "exhausted";
+          if (!state.exhaustedNotified) {
+            state.exhaustedNotified = true;
+            this.notificationManager.showMessage("\u{1F4FA} \u5206\u8FA8\u7387: \u5F53\u524D\u89C6\u9891\u65E0\u517C\u5BB9\u6863\u4F4D\uFF0C\u5DF2\u505C\u6B62\u5207\u6362");
           }
           return true;
         }
       }
-      return false;
+      state.targetLabel = targetOption.text;
+      state.targetMissingAt = null;
+      if (targetOption.element.classList.contains("selected")) {
+        // 当前已是目标档：不点击，仍需实际媒体源存在并稳定确认后才锁定（例如 4K 才关闭 autoHighRes）。
+        const currentSource = this.getResolutionVideoSource(videoEl);
+        state.phase = "verifying";
+        state.verifyingAt = now;
+        state.deadlineAt = now + QUALITY_VERIFY_TIMEOUT_MS;
+        // 复用 probeDispatched 作为“持续观察媒体实例”的闸门；这里没有发过点击。
+        state.probeDispatched = Boolean(videoEl);
+        state.probedVideo = videoEl || null;
+        state.trackedVideo = videoEl || null;
+        state.lastSource = currentSource;
+        state.armed = Boolean(videoEl && currentSource);
+        state.rebuilds = 0;
+        state.errorPending = false;
+        state.errorPendingCode = 0;
+        state.retryAt = 0;
+        return true;
+      }
+      return this.probeResolutionOption(state, videoEl, targetOption, now);
     }
   };
 
@@ -3601,6 +4002,7 @@
       this.videoController = new VideoController(this.notificationManager, this.statsTracker);
       this.uiManager = new UIManager(this.config, this.videoController, this.notificationManager, this.statsTracker);
       this.aiDetector = new AIDetector(this.videoController, this.config);
+      this.uiManager.onAiSettingsSaved = () => this.aiDetector.reset();
       this.strategies = new VideoDetectionStrategies(this.config, this.videoController, this.notificationManager, this.statsTracker);
       this.lastVideoUrl = "";
       this.videoStartTime = 0;
@@ -3609,6 +4011,7 @@
       this.isCurrentlySkipping = false;
       this.currentLiveContainer = null;
       this.liveSkip = { container: null, signature: "", attempts: 0, pending: false, actionAt: 0, stalled: false };
+      this.liveAdSkip = { container: null, signature: "", attempts: 0, pending: false, actionAt: 0, stalled: false, counted: false };
       this.currentSpeedDuration = null;
       this.currentSpeedMode = this.config.get("speedMode").mode;
       this.lastTickTime = Date.now();
@@ -4173,6 +4576,77 @@
             `;
       document.head.appendChild(style);
     }
+    findVisibleLiveContainer() {
+      // 主路径保留 6.3 桌面基线已验证的“可见内层入口文本 -> closest(feed-live)”逻辑。
+      const elementsWithText = Array.from(document.querySelectorAll("div,span")).filter((el) => el.textContent.includes("\u8FDB\u5165\u76F4\u64AD\u95F4"));
+      const innermostElements = elementsWithText.filter((el) => {
+        return !elementsWithText.some((otherEl) => el !== otherEl && el.contains(otherEl));
+      });
+      const liveContainers = innermostElements.filter((el) => isElementInViewport(el)).map((el) => el.closest(SELECTORS.liveCard)).filter(Boolean);
+      const candidates = new Set(liveContainers);
+      // 保守并集：只扩展已经是可见 feed-live 的卡片，要求其自身/后代存在直播图标、直播入口或入口提示。
+      // 不扫描任意 div 的 class/text；普通视频没有 feed-live 根节点，不会进入此分支。
+      for (const card of Array.from(document.querySelectorAll(SELECTORS.liveCard))) {
+        if (!isElementInViewport(card)) {
+          continue;
+        }
+        const marker = ".live-icon, a[data-e2e='live-slider']";
+        const hasOwnMarker = typeof card.matches === "function" && card.matches(marker);
+        const hasDescendantMarker = typeof card.querySelector === "function" && Boolean(card.querySelector(marker));
+        const hasEntryHint = String(card.textContent || "").includes("\u8FDB\u5165\u76F4\u64AD\u95F4");
+        if (hasOwnMarker || hasDescendantMarker || hasEntryHint) {
+          candidates.add(card);
+        }
+      }
+      return getBestVisibleElement(Array.from(candidates));
+    }
+    resetLiveAdSkip() {
+      this.liveAdSkip = { container: null, signature: "", attempts: 0, pending: false, actionAt: 0, stalled: false, counted: false };
+    }
+    handleLiveAd(container) {
+      // 广告直播在普通 skipLive 之前单独判定。与 skipLive 状态机隔离，只记 skipAdCount。
+      if (!this.config.isEnabled("skipAd") || !container || !container.querySelector(SELECTORS.adIndicator)) {
+        this.resetLiveAdSkip();
+        return false;
+      }
+      let state = this.liveAdSkip;
+      const signature = this.liveSkipSignature(container);
+      if (state.container !== container || state.signature !== signature) {
+        this.liveAdSkip = { container, signature, attempts: 0, pending: false, actionAt: 0, stalled: false, counted: false };
+        state = this.liveAdSkip;
+      }
+      if (state.stalled) {
+        return true;
+      }
+      const now = performance.now();
+      if (state.pending) {
+        if (now - state.actionAt < 1000) {
+          return true;
+        }
+        if (state.attempts >= 3) {
+          state.pending = false;
+          state.stalled = true;
+          this.notificationManager.showMessage("\u26A0\uFE0F \u8DF3\u8FC7\u5E7F\u544A\u76F4\u64AD\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u64CD\u4F5C");
+          return true;
+        }
+      }
+      const quiet = state.attempts > 0;
+      const mode = this.videoController.skipAdCard("\u23ED\uFE0F \u81EA\u52A8\u8DF3\u8FC7: \u5E7F\u544A\u76F4\u64AD\u95F4", quiet);
+      state.attempts++;
+      state.actionAt = performance.now();
+      state.pending = !!mode;
+      if (mode && !state.counted) {
+        state.counted = true;
+        if (this.statsTracker) {
+          this.statsTracker.inc("skipAdCount", 1);
+        }
+      }
+      if (!state.pending && state.attempts >= 3) {
+        state.stalled = true;
+        this.notificationManager.showMessage("\u26A0\uFE0F \u8DF3\u8FC7\u5E7F\u544A\u76F4\u64AD\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u64CD\u4F5C");
+      }
+      return true;
+    }
     liveSkipSignature(container) {
       const text = String(container.innerText || container.textContent || "").replace(/\s+/g, " ").replace(/\d[\d.,+万亿]*/g, "#").trim();
       const media = Array.from(container.querySelectorAll("img,video")).map((el) => el.currentSrc || el.src || el.getAttribute("poster") || "").filter(Boolean).join("|");
@@ -4235,31 +4709,30 @@
       this.statsTracker.maybeRollOver().catch(() => {
       });
       this.uiManager.insertButtons();
-      const elementsWithText = Array.from(document.querySelectorAll("div,span")).filter((el) => el.textContent.includes("\u8FDB\u5165\u76F4\u64AD\u95F4"));
-      const innermostElements = elementsWithText.filter((el) => {
-        return !elementsWithText.some((otherEl) => el !== otherEl && el.contains(otherEl));
-      });
-      const liveContainers = innermostElements.filter((el) => isElementInViewport(el)).map((el) => el.closest(SELECTORS.liveCard));
-      const liveContainer = getBestVisibleElement(liveContainers);
+      const liveContainer = this.findVisibleLiveContainer();
       if (liveContainer) {
         if (liveContainer !== this.currentLiveContainer) {
           this.currentLiveContainer = liveContainer;
           this.isCurrentlySkipping = false;
         }
         this.lastVideoUrl = "\u76F4\u64AD";
-        if (this.config.isEnabled("skipLive")) {
-          this.handleLiveSkip(liveContainer);
-        } else {
+        if (this.handleLiveAd(liveContainer)) {
+          // 广告直播占用独立的受控重试预算；普通 liveSkip 的未确认 pending 直接丢弃，绝不串记 skipLiveCount。
           this.resetLiveSkip(false);
-          if (!this.isCurrentlySkipping && this.strategies.checkAd(liveContainer)) {
-            this.isCurrentlySkipping = true;
-          }
+          this.isCurrentlySkipping = true;
+          return;
         }
+        this.isCurrentlySkipping = false;
+        if (this.config.isEnabled("skipLive"))
+          this.handleLiveSkip(liveContainer);
+        else
+          this.resetLiveSkip(false);
         return;
       }
       this.currentLiveContainer = null;
       this.isCurrentlySkipping = false;
       this.resetLiveSkip();
+      this.resetLiveAdSkip();
       const activeContainers = document.querySelectorAll(SELECTORS.activeVideo);
       const activeContainer = getBestVisibleElement(activeContainers);
       if (!activeContainer) {
@@ -4872,6 +5345,10 @@
       patch[key] = state;
       enhancer.config.saveDefaultEnabledState(key, !!enabled);
       enhancer.config.applyButtonStatesToCurrentSession(patch);
+      if (key === "autoHighRes" && enhancer.strategies && typeof enhancer.strategies.handleManualAutoHighResToggle === "function") {
+        // 公共 gear 面板的显式操作优先于内部 4K 自动关闭会话：手动关闭后不再监控或降档。
+        enhancer.strategies.handleManualAutoHighResToggle(!!enabled);
+      }
       if (key === "speedMode") {
         document.dispatchEvent(new CustomEvent("douyin-speed-mode-updated"));
       }
@@ -4936,8 +5413,8 @@
     }));
   }
   function patchHistoryMethod(methodName) {
-    const original = window.history[methodName];
-    window.history[methodName] = function(...args) {
+    const original = unsafeWindow.history[methodName];
+    unsafeWindow.history[methodName] = function(...args) {
       const result = original.apply(this, args);
       notifyRouteChange();
       return result;

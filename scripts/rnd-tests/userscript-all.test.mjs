@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: MIT
+// Convenience entrypoint: node --test scripts/rnd-tests/userscript-all.test.mjs
+import './userscript.test.mjs';
+import './userscript-scriptdev.test.mjs';
