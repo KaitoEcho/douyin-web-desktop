@@ -362,9 +362,10 @@ pub fn read_prefs(data_dir: &Path) -> Prefs {
         None => return Prefs::default(),
     };
     if decoded.legacy_v0 || decoded.legacy_envelope {
+        let label = if decoded.legacy_v0 { "v0" } else { "v1-envelope" };
         match write_prefs_locked(data_dir, &decoded.prefs) {
-            Ok(()) => log_line(data_dir, "prefs migration: v0->flat v1"),
-            Err(e) => log_line(data_dir, &format!("prefs migration v0->flat v1 failed: {e}")),
+            Ok(()) => log_line(data_dir, &format!("prefs migration: {label}->flat v1")),
+            Err(e) => log_line(data_dir, &format!("prefs migration {label}->flat v1 failed: {e}")),
         }
     }
     decoded.prefs
