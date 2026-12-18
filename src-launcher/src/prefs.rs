@@ -13,7 +13,7 @@ static PREFS_IO_LOCK: Mutex<()> = Mutex::new(());
 
 pub const DEFAULT_PARSE_API: &str = "https://parse.rcuts.com:8443/v1/parse";
 pub const PREFS_SCHEMA_VERSION: u64 = 1;
-const KNOWN_PREF_KEYS: [&str; 13] = [
+const KNOWN_PREF_KEYS: [&str; 14] = [
     "media",
     "music",
     "cover",
@@ -27,6 +27,7 @@ const KNOWN_PREF_KEYS: [&str; 13] = [
     "fullscreenShortcut",
     "abLoopEnabled",
     "abLoopAutoJump",
+    "pipEnabled",
 ];
 
 /// 默认关闭的增强类脚本：用户需在设置中显式开启，自行承担平台协议与使用风险。
@@ -132,6 +133,8 @@ pub struct Prefs {
     pub ab_loop_enabled: bool,
     #[serde(rename = "abLoopAutoJump")]
     pub ab_loop_auto_jump: bool,
+    #[serde(rename = "pipEnabled")]
+    pub pip_enabled: bool,
     pub disabled_scripts: Vec<String>,
 }
 
@@ -150,6 +153,7 @@ impl Default for Prefs {
             fullscreen_shortcut: None,
             ab_loop_enabled: true,
             ab_loop_auto_jump: true,
+            pip_enabled: false,
             disabled_scripts: default_disabled_scripts(),
         }
     }
@@ -311,6 +315,7 @@ fn prefs_from_data(data: &Map<String, Value>) -> Prefs {
             .and_then(|raw| normalize_fullscreen_shortcut(&raw)),
         ab_loop_enabled: as_bool_or(data, "abLoopEnabled", defaults.ab_loop_enabled),
         ab_loop_auto_jump: as_bool_or(data, "abLoopAutoJump", defaults.ab_loop_auto_jump),
+        pip_enabled: as_bool_or(data, "pipEnabled", defaults.pip_enabled),
         disabled_scripts,
     }
 }
@@ -550,6 +555,7 @@ mod tests {
         assert_eq!(p.parse_api, None);
         assert_eq!(p.skipped_version, None);
         assert!(p.ab_loop_enabled && p.ab_loop_auto_jump);
+        assert!(!p.pip_enabled);
         assert_eq!(p.disabled_scripts, default_scripts());
         assert!(
             !prefs_path(&td.path).exists(),
@@ -639,12 +645,13 @@ mod tests {
             fullscreen_shortcut: Some("Ctrl+Alt+F".to_string()),
             ab_loop_enabled: false,
             ab_loop_auto_jump: false,
+            pip_enabled: true,
             disabled_scripts: vec![],
         };
         write_prefs(&td.path, &p).unwrap();
         let stored = read_raw(&td);
         let root = stored.as_object().unwrap();
-        assert_eq!(root.len(), 14, "flat v1 stores schemaVersion plus the thirteen preference keys");
+        assert_eq!(root.len(), 15, "flat v1 stores schemaVersion plus the fourteen preference keys");
         assert_eq!(root["schemaVersion"], json!(PREFS_SCHEMA_VERSION));
         assert!(root.get("data").is_none(), "canonical storage is flat, not an envelope");
         assert_eq!(
@@ -658,6 +665,7 @@ mod tests {
         assert_eq!(stored["fullscreenShortcut"], json!("Ctrl+Alt+F"));
         assert_eq!(stored["abLoopEnabled"], json!(false));
         assert_eq!(stored["abLoopAutoJump"], json!(false));
+        assert_eq!(stored["pipEnabled"], json!(true));
         assert_eq!(read_prefs(&td.path), p, "empty list survives roundtrip");
 
         // Outward RPC / init-script serialization stays flat (no schemaVersion field).
@@ -671,6 +679,7 @@ mod tests {
         assert_eq!(flat["fullscreenShortcut"], json!("Ctrl+Alt+F"));
         assert_eq!(flat["abLoopEnabled"], json!(false));
         assert_eq!(flat["abLoopAutoJump"], json!(false));
+        assert_eq!(flat["pipEnabled"], json!(true));
 
         // Updating a field keeps flat v1 and all other values.
         let mut p2 = p.clone();

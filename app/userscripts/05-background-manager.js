@@ -6,10 +6,12 @@
   var state = { hidden: false };
   window.__DY_BACKGROUND_MANAGER__ = state;
 
-  function pauseForBackground() {
-    if (state.hidden) return;
+  function pauseForBackground(force) {
+    if (state.hidden && !force) return;
     state.hidden = true;
+    var pip = document.pictureInPictureElement;
     document.querySelectorAll('video').forEach(function (video) {
+      if (video === pip) return;
       if (video.paused || video.ended) return;
       try { video.pause(); } catch (e) {}
     });
@@ -23,5 +25,8 @@
     if (document.visibilityState === 'hidden') pauseForBackground();
     else resumeVisibility();
   });
+  document.addEventListener('leavepictureinpicture', function () {
+    if (state.hidden) pauseForBackground(true);
+  }, true);
   if (document.visibilityState === 'hidden') pauseForBackground();
 })();

@@ -22,6 +22,17 @@
     return out;
   }
   var prefs = normalize(window.__DY_PREFS || null);
+  function syncFromLivePrefs() {
+    var live = normalize(window.__DY_PREFS || null);
+    prefs = live;
+    if (settings && settings.style.display !== 'none') {
+      applyChecked(settings, prefs);
+      var apiEl = settings.querySelector('input[data-parse-api]');
+      if (apiEl && document.activeElement !== apiEl) apiEl.value = prefs.parseApi || '';
+    }
+    if (panel && panel.style.display !== 'none') applyChecked(panel, prefs);
+  }
+  window.addEventListener('dwd-prefs-refreshed', syncFromLivePrefs);
 
   function area(el) {
     var r = el.getBoundingClientRect();
@@ -231,7 +242,7 @@
     return scope ? [].slice.call(scope.querySelectorAll('input[type="checkbox"][data-k]')) : [];
   }
   function collectSettings() {
-    var next = normalize(readChecked(settings));
+    var next = Object.assign({}, window.__DY_PREFS || {}, normalize(readChecked(settings)));
     var cur = (window.__DY_PREFS && Array.isArray(window.__DY_PREFS.disabled_scripts))
       ? window.__DY_PREFS.disabled_scripts
       : (prefs.disabled_scripts || []);
@@ -516,6 +527,7 @@
     });
     console.log(log + ' -> locked ' + snap.aweme_id + ' via ' + snap.via + ' task ' + snap.task_id);
     var p = buildPanel();
+    prefs = normalize(window.__DY_PREFS || null);
     applyChecked(p, prefs);
     closeSettings();
     p.style.display = 'block';

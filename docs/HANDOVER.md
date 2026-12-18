@@ -1,7 +1,7 @@
 # 项目交接手册
 
 > 面向下一个维护这个仓库的人，或者下一个 AI。
-> 更新基准：**v2.4.0 / 2026-12-18**。行为以源码和实测为准，本文解释“为什么”。
+> 更新基准：**v2.5.0 / 2026-12-18**。行为以源码和实测为准，本文解释“为什么”。
 
 ## 1. 先用一分钟认识它
 
@@ -32,7 +32,7 @@ Douyin Web Desktop 是一个个人维护的 Windows 桌面壳：把 `www.douyin.
 
 ## 3. 当前版本与完成度
 
-当前正式发布版 **v2.4.0**：包含 18 号空开关清理、A-B 循环基础脚本、设置页固定尺寸与增强子页重构、候选脚本研究文档，以及**实验性（未完成）的悬浮按钮窗口/弹层自适应**（现状、目标与限制见 README 同名章节）。
+当前正式发布版 **v2.5.0**：在 v2.4.0 基础上首次加入**实验性画中画**（`23-pip.user.js`，`pipEnabled` 默认关闭；原生 PiP，详见 §5.4.3）、宿主/后台防误暂停守卫、`__dyGetPrefs` 实时偏好刷新，以及下载默认项保存不再重置新偏好的修复。v2.4.0 的 18 号空开关清理、A-B 循环、设置页固定尺寸与增强子页重构、候选脚本研究文档保持；悬浮按钮窗口/弹层自适应仍为**实验性（未完成）**（见 README 同名章节）。
 
 ### 用户已经能用的
 
@@ -42,6 +42,7 @@ Douyin Web Desktop 是一个个人维护的 Windows 桌面壳：把 `www.douyin.
 - 原先一整列的脚本设置改成 340px 分页设置面板：常规、增强、更新、账号。
 - 增强页在「网页体验增强」未启用时仍显示全部 8 个开关和配置入口，但全部置灰禁用，并提示到「常规」启用并重启。
 - 右下角 AB 圆钮打开 A-B 循环：可设 A、设 B、清除，播放到 B 自动跳回 A；A=0 可用，切换视频自动清理，独立于 10 号增强。AB 圆钮由「设置 → 增强」中的独立开关控制（默认开），与齿轮一样靠近右下角时渐入、离开后淡出；自定义设置可控制设好循环后是否立即跳到 A 点（默认开）。
+- 画中画（实验性，默认关闭）：增强页独立开关开启后，右下角按钮列顶部出现 PiP 图标；真实点击进入 Windows 原生置顶小窗，主窗最小化后 PiP 视频继续播放，退出 PiP 恢复后台暂停。仅原生 PiP 控件，不自绘小窗 UI；详见 §5.4.3。
 - 下载当前作品六类资源、可选解析接口、真实成功/失败反馈。
 - 表情包管理：虚拟网格、批量删除及核对、下载 PNG/GIF/WebP、长按拖出。
 - 签名自动更新：检查、预下载、校验 SHA256 + Ed25519、事务替换、回滚。
@@ -82,14 +83,15 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 | `src-launcher/src/downloader.rs` | 解析、并发下载、重试、尺寸/编码校验、`.part` 原子落盘、文件名清理 | 不能破坏“认准作品”“失败清理半成品” |
 | `src-launcher/src/updater.rs` | GitHub 查询、预取、SHA256 + Ed25519、事务替换与回滚 | 私钥永不进程序/日志；失败不能删除旧版本备份 |
 | `app/userscripts/00-gm-shim.js` | 最早注入；GM_* 兼容层；右下角全屏按钮、齿轮、新设置面板 | 分页、快捷键录制、偏好保存都在这里；它始终加载 |
-| `app/userscripts/05-background-manager.js` | 最小化/隐藏时暂停视频 | 小脚本，勿无故扩权 |
+| `app/userscripts/05-background-manager.js` | 最小化/隐藏时暂停视频；跳过 PiP 视频，退出 PiP 且仍隐藏时补暂停 | 小脚本，勿无故扩权 |
 | `app/userscripts/10-frequenk-enhancer.user.js` | Frequenk 上游 6.3 桌面修改版，网页体验增强 | GPL-3.0；上游代码量很大，尽量局部修补并记下来源 |
 | `app/userscripts/11-akface-fullscreen.user.js` | akface 全屏优化修改版 | GPL-3.0；与原生无边框全屏不是同一层功能 |
 | `app/userscripts/16-save-video.js` | ⬇ 下载按钮、下载内容面板、默认下载选项、保存目录、解析接口 | 当前作品锁定策略保守，别为“多下几个”放宽错认 |
 | `app/userscripts/17-glass-nav.js` | 隐藏左侧四个入口 | 默认关闭，可选 |
 | `app/userscripts/20-layout-lab.js` | 布局实验 | 默认关闭的历史实验，不在正式脚本开关中 |
 | `app/userscripts/21-emoji-manager.js` | 收藏表情管理 v2.2.2 | 大文件；改前读 `docs/emoji-manager/` |
-| `app/userscripts/22-ab-loop.user.js` | A-B 循环基础脚本（自有 MIT，始终加载，不在默认禁用列表；由偏好 `abLoopEnabled` 控制功能开关，默认开；`abLoopAutoJump` 控制设好后自动跳到 A，默认开） | 独立实现，不复制 GPL 的 chimo 代码；用 `requestAnimationFrame` 仅面板开启或循环播放时检查，切视频清状态；按钮与齿轮同用右下角悬停区域（右 110、下 300）渐入淡出 |
+| `app/userscripts/22-ab-loop.user.js` | A-B 循环基础脚本（自有 MIT，始终加载，不在默认禁用列表；由偏好 `abLoopEnabled` 控制功能开关，默认开；`abLoopAutoJump` 控制设好后自动跳到 A，默认开） | 独立实现，不复制 GPL 的 chimo 代码；用 `requestAnimationFrame` 仅面板开启或循环播放时检查，切视频清状态；按钮与齿轮同用右下角悬停区域（右 110、下 352）渐入淡出 |
+| `app/userscripts/23-pip.user.js` | 画中画实验性基础脚本（自有 MIT，始终加载；由 `pipEnabled` 控制，默认关）：原生 `video.requestPictureInPicture()` + 悬浮按钮 + `pipState` 上报 | WebView2 原生 PiP 可用；Document PiP 实测不可用，勿假定自绘窗可开 |
 | `scripts/release.ps1` / `build-portable.ps1` / `sign-release.mjs` / `verify-release.mjs` | 唯一允许的发布链路 | 版本必须一致，签名必带，禁止手工传资产 |
 | `docs/` | 交接、发布检查、专题设计、历史研发 | 新行为先改事实源文档，别只在聊天里说 |
 
@@ -121,8 +123,9 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 
 - 磁盘是扁平 JSON，带 `schemaVersion: 1`；支持旧 v0/信封迁移，未知字段保留，损坏原件不覆写。写入走临时文件+改名并串行化。
 - 注入时 `Prefs` 被序列化为 `window.__DY_PREFS`。**`disabled_scripts` 即使为空数组也必须序列化**，否则页面回传偏好时缺失字段会被反序列化成默认禁用列表。
-- A-B 设置是平铺偏好 `abLoopEnabled`、`abLoopAutoJump`（布尔，缺失/类型错误回退 `true`）；旧 JSON 没有这两字段时默认开启，保留未知字段与其他字段独立解析。`00-gm-shim.js` 的 `saveAbPrefs` 通过 `__dySetPrefs` 立即保存并广播 `dwd-ab-settings`；`22-ab-loop.user.js` 监听后即时启用/停用、清理循环并更新按钮显示。不要只写 localStorage 绕过偏好。
-- 当前字段：下载类型 `media/music/cover/music_cover/avatar/text`、`saveDir`、`parseApi`、`skippedVersion`、`disabled_scripts`、`fullscreenShortcut`。
+- A-B 设置是平铺偏好 `abLoopEnabled`、`abLoopAutoJump`（布尔，缺失/类型错误回退 `true`）；旧 JSON 没有这两字段时默认开启，保留未知字段与其他字段独立解析。`00-gm-shim.js` 的 `saveAbPrefs` 通过 `__dySetPrefs` 立即保存并广播 `dwd-ab-settings`；`22-ab-loop.user.js` 监听后即时启用/停用、清理循环并更新按钮显示。不要只写 localStorage 绕过偏好。画中画偏好 `pipEnabled` 默认 `false`，由 `savePipPref` 保存并广播 `dwd-pip-settings`。
+- 当前字段：下载类型 `media/music/cover/music_cover/avatar/text`、`saveDir`、`parseApi`、`skippedVersion`、`disabled_scripts`、`fullscreenShortcut`、`abLoopEnabled`、`abLoopAutoJump`、`pipEnabled`。
+- 启动注入的偏好是进程启动时快照；`00-gm-shim.js` / `bridge` 新增 `__dyGetPrefs` RPC，文档加载后向宿主取最新 `Prefs` 并广播 `dwd-prefs-refreshed`，避免保存设置后 F5 回到旧快照。`16-save-video.js::collectSettings` 已改为基于完整 `window.__DY_PREFS` 合并，保存下载默认项不再重置 `pipEnabled`/`abLoop*`。
 - `fullscreenShortcut` 是可缺省 Option；缺省等价 F11。Rust `parse_fullscreen_shortcut` 与页面 `window.__dyShortcut` 负责校验/规范化；`setPrefs` 收到缺失或非法值会保留旧值。
 - 任意设置保存都要基于完整 `window.__DY_PREFS` 合并，不能只提交自己关心的几个字段，除非 Rust 端明确保留缺省字段。
 - 已有回归测试：`flat_v1_roundtrip_and_rpc_serialization`、`empty_disabled_scripts_survive_shortcut_only_rpc_roundtrip`、快捷键非法组合拒绝。改这块必须跑 `cargo test`。
@@ -161,7 +164,7 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 - 时间显示/输入：不足 1 小时用 `MM:SS`，`duration >= 3600` 时切到 `HH:MM:SS`；A/B 两个 `<input class="dwd-ab-time-input">` 可点击输入数字，按秒位从右往左填充（`130` → `01:30`，`10203` → `01:02:03`），回车/失焦提交，Esc 取消，空值清除该点；超出 duration、B<=A+MIN_GAP 时恢复原值并提示。输入解析在 `parseDigits`/`formatDigits`，提交在 `applyTyped`；不要把 `0` 当假值。
 - 回跳：只在 active 时用 `requestAnimationFrame`；每帧若 `video.currentTime >= b - 0.004` 或 `ended` 时 `currentTime=a`（暂停时不算循环，播放/ended 才动）；`seeking` 时跳过避免重入。暂停后不再持续调度 rAF，通过捕获 `play` 事件重新启动；面板打开时也会持续刷新当前时间。
 - 自动跳转：`setB` 或直接输入使循环成立后，若 `settings.autoJump` 为真立即 `jumpToA(v)`；为假则不主动 seek，保持当前播放位置，等播到 B 时再按循环规则回 A。若设置从关切到开且循环已 active，立即跳 A。直播/无视频时不影响其他状态。
-- 按钮显隐：`22-ab-loop` 自己监听 document `mousemove`，区域 `clientX > innerWidth-110 && clientY > innerHeight-300`；`00-gm-shim.js` 的齿轮 `ZONE_B` 同步改为 300，因此悬停在 AB 区域时两者一起渐入，移出 1200ms 后一起淡出；A-B 面板打开时按钮保持可见，面板关闭且鼠标不在区域时重新计时淡出。禁用功能时按钮 `display:none`。
+- 按钮显隐：`22-ab-loop` 自己监听 document `mousemove`，区域 `clientX > innerWidth-110 && clientY > innerHeight-352`；`00-gm-shim.js` 的 `isInZone()`/齿轮 `ZONE_B` 与 `21-emoji-manager.js::FAB_ZONE_B` 同步为 352（为顶部画中画按钮让出热区），因此悬停在按钮列区域时一起渐入，移出 1200ms 后一起淡出；A-B 面板打开时按钮保持可见，面板关闭且鼠标不在区域时重新计时淡出。禁用功能时按钮 `display:none`。
 - 视频切换：watch 发现 `activeVideo()` 或 `videoKey`（aweme id + currentSrc/src）变化时清空 A/B/active，防止旧片段带到新视频。清空/关闭面板不是停止 10 号增强，只有停止循环本身。
 - 面板互斥：打开设置会关 A-B 面板，打开 A-B 会关设置；点击外部/Esc 关闭面板但保留正在进行的循环，点「清除标记」才停止。关闭 A-B 功能开关会立即停止并清空循环。
 - 测试基线：必须覆盖 A=0、B<=A 的错误提示、播放中从约 B 回 A、暂停不跳、恢复播放后回跳、清除标记、切换视频清空，以及设置页增强开启/禁用两种状态；还要覆盖 A-B 开关即时隐藏/恢复按钮并清理循环、自动跳 A 开关开/关和持久化、按钮与齿轮同步渐入淡出。
@@ -173,14 +176,24 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 - 动画参数从 `#douyin-right-container` 的 computed `transitionDuration` / `transitionTimingFunction` 读取（当前官方为 `0.2s ease`），仅在前后都能找到原生按钮且目标改变时把 `--dwd-float-duration` 设为该时长；首次对齐、无原生按钮、窗口 resize 使用 `0s` 直接吸附。按钮/面板 CSS 的 `transition` 必须包含 `right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease)`；实测模拟目标 16→372px 时按钮在约 200ms 内产生 59 个连续位置而非跳格，终点中心与原生一致。
 - **私信打开/关闭丝滑的关键**：官方抽屉动画实际是 `ASIDE` 的 `width` + 外层 `DIV` 的 `transform`（0.2s ease），不是右容器 padding；`onTransition` 必须接受 `ASIDE`/`aside` 后代，ResizeObserver 也要观察所有 `aside`。之前只监听右容器/切换按钮，导致只能等 800ms watchdog，表现就是“已经切完还留在原地”。实测修复后点击私信：首帧 api.right 已更新、按钮立刻起步，约 190ms 与视频宽度过渡同时到位。
 - **分享视频弹层（私信里打开的视频）与抖音原生窗口/网页全屏**：两者都由 `.modalPlayer` 承载，统一优先用 `findModalBar()` 检测可见的 `.modalPlayer`（>200×150 且裁切比≥0.25，选裁切率最高且最接近视口中心者），一旦命中就 `placement:'modal'`，**优先级高于 `.xgplayer-playswitch`**（底层 feed 的切换按钮可能仍 computed 可见，但已被弹层遮挡；`.filter-bg` 装饰副本也必须排除）。切换视频时 slide 从 y=±997 滑入滑出，`lastModalBar` 缓存保证：当前 slide 未稳定（top 偏离>12、裁切<0.85、无 modal 候选）时沿用上一套坐标，避免五个按钮掉回右下角或跟着 slide 上下漂移。`app.set` 里 AB 同时清状态停表。
-- **弹层按钮位置（空位方案，禁止改原生 margin）**：不再给 `.xg-right-grid` 加 margin；AB/齿轮/表情 `display:none`，只保留 32×32 透明无底圆的无边框全屏与下载（`dwd-placement-modal` 下 CSS `!important` 覆写）。`findModalBar()` 遍历 active modal 的 `.xg-left-grid` 可见子元素，取弹幕区最右缘 `contentRight`（实测 `.danmakuContainer` 右缘 835），原生 `.xg-right-grid` 左缘为 `rect.left`（实测 1315）；空位 `[contentRight+8, rect.left-8]` 宽 472px，两个 32px 按钮 + 8px 间距总宽 72px，右对齐紧贴原生右组：`start = gapEnd - 72`（gapEnd=rect.left-8），下载在 `start..start+32`、无边框全屏在 `start+40..start+72`，y=`vh-38`（958）对齐原生图标行。换算 `fsRight = vw-(fsLeft+32)`、`dlRight = vw-(dlLeft+32)`。若空位不足 80px 才回退到原生栏上方 40px（不挤占原生）。实测全宽弹层：下载 x1235..1267、无边框全屏 x1275..1307，两者右缘距原右组左缘 1315 为 8px；原生右组仍为 x1315.5..1691.3、margin-right 16px 未动。切换视频时需保持同一坐标，不能因为新 slide 的弹幕区短暂未挂载就按 `leftGrid.left` 重新右对齐（无可见左内容时沿用 lastModalBar）。
+- **弹层按钮位置（空位方案，禁止改原生 margin）**：不再给 `.xg-right-grid` 加 margin；AB/画中画/齿轮/表情 `display:none`，只保留 32×32 透明无底圆的无边框全屏与下载（`dwd-placement-modal` 下 CSS `!important` 覆写）。`findModalBar()` 遍历 active modal 的 `.xg-left-grid` 可见子元素，取弹幕区最右缘 `contentRight`（实测 `.danmakuContainer` 右缘 835），原生 `.xg-right-grid` 左缘为 `rect.left`（实测 1315）；空位 `[contentRight+8, rect.left-8]` 宽 472px，两个 32px 按钮 + 8px 间距总宽 72px，右对齐紧贴原生右组：`start = gapEnd - 72`（gapEnd=rect.left-8），下载在 `start..start+32`、无边框全屏在 `start+40..start+72`，y=`vh-38`（958）对齐原生图标行。换算 `fsRight = vw-(fsLeft+32)`、`dlRight = vw-(dlLeft+32)`。若空位不足 80px 才回退到原生栏上方 40px（不挤占原生）。实测全宽弹层：下载 x1235..1267、无边框全屏 x1275..1307，两者右缘距原右组左缘 1315 为 8px；原生右组仍为 x1315.5..1691.3、margin-right 16px 未动。切换视频时需保持同一坐标，不能因为新 slide 的弹幕区短暂未挂载就按 `leftGrid.left` 重新右对齐（无可见左内容时沿用 lastModalBar）。
 - 防闪现：在捕获 `pointerdown` 时若目标在 `aside/[data-e2e="im-dialog"]` 内，先给 root 加 `dwd-opening-modal`（CSS 隐藏全部自有按钮并隐藏 emoji host），并立即 `scheduleSync()`；弹层被识别后同步逻辑自动移除该类并显示两个底栏按钮，最长 500ms 后兜底移除。
 - 弹层自动隐藏：`dwd-modal-ui-active` 由自有 **3s** 空闲计时器管理（`showModalUi`/`hideModalUi`）：进入 modal、`pointermove`（90ms 节流）、`pointerdown`、`keydown` 显示并重置计时，超时淡出；`dwd-modal-hover` 在指针悬停于两个按钮时保持可见。CSS 仅在 `html.dwd-placement-modal.dwd-modal-ui-active` 或 `.dwd-modal-hover` 下让 fs/dl `opacity:.9/1; pointer-events:auto`，否则 opacity0 且不可点；过渡显式覆写为与原生 `.xgplayer-controls` 一致的 `opacity .5s ease, visibility .5s ease`（原生实测 `transition: opacity 0.5s, visibility 0.5s`）。离开 modal 时清除计时与 hover 类。上下切换视频额外在 keydown 后 80/260ms 各重算一次；旧 slide 暂留 `.modalPlayer` 时 `players.length>0` 沿用 lastModalBar，只有 `.modalPlayer` 全部移除才退出 modal。
 - 下载子菜单适配：`modalBar.actionLeft` 取 active modal 内可见的 `video-player-digg`/`feed-comment-icon`/`video-player-collect`/`video-player-share`/`video-avatar` 最小 left（无可见时回退 `playerRect.right-77`）。弹层模式把 `--dwd-panel-dl-right` 设为 `vw-(actionLeft-12)`，使 250px 的「选择下载内容」面板停到原生互动列左侧 12px（实测原互动列 left 1147，面板 x882.9..1132.9，间距14px）；其内部设置面板继续用 `right:calc(var(--dwd-panel-dl-right)+266px)` 排在更左侧，不遮挡原生互动按钮。
 - 其他唤醒：捕获阶段 `play`/`pause`/`loadedmetadata` 与 `pointerdown`（40/180ms 两次）用于弹层打开、关闭后尽快重算；不要恢复持续 rAF。
-- **不要在任何按钮上写死 `right:16px/17px`**：齿轮、全屏、下载、表情（21 号 Shadow DOM 内 `.fab` 也继承 CSS 变量）、AB 都必须使用 `var(--dwd-float-right, 16px)`（32px 的齿轮/表情为 `calc(... + 1px)` 保持中心对齐）。
+- **不要在任何按钮上写死 `right:16px/17px`**：齿轮、全屏、下载、表情（21 号 Shadow DOM 内 `.fab` 也继承 CSS 变量）、AB、画中画都必须使用 `var(--dwd-float-right, 16px)`（32px 的齿轮/表情为 `calc(... + 1px)` 保持中心对齐）。
 - 面板通过 `api.panelRight` / `panelAbRight` / `panelDlRight` 自动放在按钮列左侧或右侧（有空间的一侧，优先左侧，10px 间距），CSS 使用 `var(--dwd-panel-right)`、`var(--dwd-panel-ab-right)`、`var(--dwd-panel-dl-right)`；下载二级设置用 `calc(var(--dwd-panel-dl-right, 16px) + 266px)`，别改回固定 `right:58px/16px/282px`。
-- 显隐热区也必须跟随：`00`、`22`、`21` 的 mousemove 用 `__DWD_FLOAT_LAYOUT__.isInZone(clientX, clientY)`（按钮列左右各外扩 60px、底部 300px），否则按钮移到原生切换按钮旁边后，鼠标靠近不会淡入。实测：私信浮层打开时原生中心约 1317，按钮列中心 1318；关闭浮层后原生移回 1673，按钮自动跟到 1674；模拟移到 823/623 时按钮同步到 824/624。
+- 显隐热区也必须跟随：`00`、`22`、`21`、`23` 的 mousemove 用 `__DWD_FLOAT_LAYOUT__.isInZone(clientX, clientY)`（按钮列左右各外扩 60px、底部 352px，覆盖顶部 294px 的画中画按钮），否则按钮移到原生切换按钮旁边后，鼠标靠近不会淡入。实测：私信浮层打开时原生中心约 1317，按钮列中心 1318；关闭浮层后原生移回 1673，按钮自动跟到 1674；模拟移到 823/623 时按钮同步到 824/624。
+
+### 5.4.3 画中画（实验性，23-pip.user.js）
+
+- 目标与边界：提供类似浏览器原生 PiP 的 OS 级置顶小窗；**不使用 Document Picture-in-Picture 自绘窗**（本机 WebView2 159 实测 `documentPictureInPicture.requestWindow()` 报 `InvalidStateError: Internal error: no window`；且要兼容跨域视频/站点媒体管理复杂度）。MVP 的播放/暂停等控件由浏览器提供，不自造自定义进度条或下一集。B 站网页的 Mini 模式是页内 fixed 自绘小窗，其 Pip 模式才调用原生 video PiP；不要混淆两者。
+- 启用与按钮：`23-pip.user.js` 始终加载、默认 `pipEnabled=false`，由「设置 → 增强 → 画中画（实验性）」独立开关控制（不受 10 号增强 `enhReady` 限制；`00-gm-shim.js::savePipPref` 保存并广播 `dwd-pip-settings`）。按钮 `#dwd-pip-btn` 位于悬浮列顶部 `bottom:294px`，34×34、right 用 `--dwd-float-right`；仅 `state.enabled` 时 `display:flex`，`.is-visible` 悬停显现，`html.dwd-placement-modal`/`dwd-opening-modal` 下隐藏。热区底边统一 352px。
+- 进入/退出：真实点击事件（`ev.isTrusted`）内同步调用选中的 `video.requestPictureInPicture()`（必须在用户手势里，不能定时自动调用）；先解除抖音 xgplayer 默认设置的 `disablepictureinpicture` 属性/属性值（实测可见 video 带有 `disablepictureinpicture="true"`，直接 request 会失败；置 false 并 removeAttribute 后原生 PiP 可用）。已在 PiP 时点击调用 `document.exitPictureInPicture()`；不支持或错误（NotAllowed/NotSupported/InvalidState）显示轻量 toast，不静默失败。监听捕获阶段 `enterpictureinpicture`/`leavepictureinpicture` 更新按钮状态，并用 `{type:'pipState', payload:true/false}` 通知 Rust 宿主。
+- 选视频：`pickVideo()` 遍历所有 `video`，过滤 connected/ended、`readyState<1`、display/visibility/opacity=0、祖先 overflow 裁切后的可见面积<1600 或不足原面积 8% 的候选。**优先级：`[data-e2e="feed-active-video"]` 候选 > 可见 `.modalPlayer`（多个时选最接近视口中心的） > 其余候选**；池内按可见面积 + 播放中 150k + readyState≥2 20k + active slide 80k 计分，防止小预览/旧播放器因 playing 加分压过暂停中的主视频。只返回元素引用，**不复制 src/不接管 MediaSession**。多视频/快速切换时以实际 `document.pictureInPictureElement` 为准。
+- 宿主与后台暂停：`05-background-manager.js::pauseForBackground` 跳过 `video === document.pictureInPictureElement`，监听 `leavepictureinpicture` 在仍 hidden 时强制补暂停；Rust `AppState` 新增 `pip_active/minimized` Cell，`handle_web_message("pipState")` 记录状态，`WM_SIZE(SIZE_MINIMIZED)` 时若 `pip_active` 保持 `set_memory_target_low(NORMAL)` 并且暂停脚本跳过 PiP 视频；离开 PiP 且主窗仍最小化时补下 LOW 并暂停剩余视频。恢复/最大化时清 minimized 并恢复 NORMAL。**不要改成无条件暂停所有 video，否则最小化主窗会杀掉 PiP。** `NavigationStarting` 必须把 `pip_active` 复位 false；`23-pip.user.js` boot 也 `notifyHost(false)`，防止 F5/崩溃/导航后残留 true 导致最小化不降载。
+- 偏好：`prefs.rs` 新增 `pipEnabled`（默认 false，类型错误独立回退 false，KNOWN_PREF_KEYS 14 项；写入根键含 schemaVersion 共 15 项）。`main.rs` bridge 新增 `__dyGetPrefs` RPC；`00-gm-shim.js::refreshLivePrefs` 在文档加载后拉取宿主最新 Prefs 并广播 `dwd-prefs-refreshed`，23 号监听后 apply，解决 F5 回到启动快照的问题。`16-save-video.js` 订阅刷新事件更新本地/可见面板，打开面板与 `collectSettings` 都基于实时 `window.__DY_PREFS` 合并，保存下载默认项不会重置 `pipEnabled`/`abLoop*`，也不会被旧闭包快照覆盖；`22-ab-loop.user.js` 同样订阅 `dwd-prefs-refreshed`，F5 后异步刷新也能让 A-B 状态与宿主一致。
+- 实测基线（隔离数据目录、新构建 exe、WebView2 159，2026-12-18）：默认 `pipEnabled=false`、脚本已挂载但按钮 `display:none`；开关开启即时 `display:flex`；真实鼠标点击 `#dwd-pip-btn` → `document.pictureInPictureElement` 非空、`paused=false`、`currentTime` 推进、按钮 title 变「退出画中画」且 `is-active`；主窗最小化后 `document.visibilityState=hidden` 时 PiP 仍 active、time 从 34.43→37.61s 继续增长，宿主日志 `[pip] active=true`；退出 PiP 且仍最小化后全部 video paused、currentTime 不再增长、宿主 `[pip] active=false`；设置开关关闭即时退出并隐藏按钮，重新开启后 F5 仍保持启用；保存下载默认选项后 `pipEnabled/abLoopEnabled/abLoopAutoJump` 保持 true。未覆盖：不同视频源/DRM、浏览器自身 PiP 窗口 UI 在所有 DPI 的观感、开 10 号增强自动跳转时同时进入 PiP（需后续实测并可能加保护）。
 
 ### 5.5 下载与增强脚本
 
@@ -239,6 +252,7 @@ node --check app\userscripts\16-save-video.js
 | 快捷键／全屏 | 右下角按钮点击进入/退出；默认 F11；自定义组合录制、保存、跨重启；旧默认被替换；恢复默认；普通窗口和最大化都还原 |
 | 标题栏／图标 | 正常模式左上角原图标仍可见、文字隐藏、任务栏原始图标可见；全屏无描边、覆盖任务栏；退出后深色原生标题栏回来 |
 | 偏好 | 旧 JSON 可读；新字段缺省不覆盖；显式空数组保留；保存一个字段不重置其他字段；损坏文件不覆盖 |
+| 画中画 | 默认关闭；增强页独立开关即时显示/隐藏按钮；真实点击进入原生 PiP；主窗最小化后 PiP 视频 currentTime 仍增长；退出 PiP 且仍隐藏时暂停并降载；F5/重开保持 `pipEnabled`；保存下载默认项不重置 `pipEnabled`/`abLoop*` |
 | 更新 | 先预检，发版后旧客户端实际检查→立即更新→确认版本与进程；签名缺失/错误要能拒绝 |
 
 ### 发布命令

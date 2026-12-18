@@ -2,6 +2,13 @@
 
 这里保存各版本的详细变更。安装和使用请看 [README](README.md)，接手维护请看 [docs/HANDOVER.md](docs/HANDOVER.md)。
 
+## v2.5.0（2026-12-18，正式版）
+
+- 新增实验性「画中画」基础脚本 `23-pip.user.js`（默认关闭，设置 → 增强独立开关 `pipEnabled`）：右下角按钮列顶部出现 PiP 图标，点击后调用 Windows/WebView2 原生 `video.requestPictureInPicture()`，提供置顶小窗；只在用户点击时解除抖音 `disablepictureinpicture` 标记。当前小窗控件由浏览器提供，不做自绘 UI；本机实测 Document PiP 不可用。
+- 宿主与后台守卫适配 PiP：`05-background-manager.js` 在主窗隐藏时跳过处于 PiP 的视频，退出 PiP 且仍隐藏时补暂停；Rust 宿主记录页面 `pipState`，最小化时不再向 PiP 视频下发暂停并保持正常内存目标，退出 PiP 后再恢复低内存与暂停。
+- 偏好：`Prefs` 新增 `pipEnabled`（默认 false，类型错误回退 false）；新增 `__dyGetPrefs` 让页面读取宿主最新偏好，F5/新文档不再回到启动时快照。修复下载设置保存只提交部分字段导致 `pipEnabled`/`abLoop*` 被默认值重置的问题。
+- 发布前自审加固：PiP 选视频优先 `[data-e2e="feed-active-video"]` 与当前可见弹层，叠加祖先 overflow 裁切与 `readyState>=1` 过滤，防止多视频/预览/旧播放器误入小窗；宿主在 `NavigationStarting` 复位 `pip_active`，页面 boot 也回报 false；`16-save-video.js` 与 `22-ab-loop.user.js` 同步消费 `dwd-prefs-refreshed`，下载设置为即时偏好合并，消除异步刷新竞态。
+
 ## v2.4.0（2026-12-18，正式版）
 
 - 清理 18 号「隐藏智能助手」空开关：其目标来自已不打包的 13 号 SmartFeed 脚本；已移除 `18-hide-assistant.js`、设置入口和默认禁用项，并补充回归测试与交接说明。

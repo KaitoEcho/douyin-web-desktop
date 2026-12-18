@@ -728,7 +728,7 @@
       var layout = window.__DWD_FLOAT_LAYOUT__;
       var inside = (layout && typeof layout.isInZone === 'function')
         ? layout.isInZone(ev.clientX, ev.clientY)
-        : (ev.clientX > window.innerWidth - 110 && ev.clientY > window.innerHeight - 300);
+        : (ev.clientX > window.innerWidth - 110 && ev.clientY > window.innerHeight - 352);
       if (inside !== state.insideZone) {
         state.insideZone = inside;
         showAbButton(inside);
@@ -739,6 +739,9 @@
     });
     window.addEventListener('dwd-ab-settings', function (ev) {
       applySettings(ev.detail || readSettings());
+    });
+    window.addEventListener('dwd-prefs-refreshed', function () {
+      applySettings(readSettings());
     });
     window.addEventListener('dwd-float-placement', function (ev) {
       if (!ev.detail || ev.detail.placement !== 'modal') return;

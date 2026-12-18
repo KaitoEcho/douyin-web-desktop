@@ -9,7 +9,7 @@ mod updater;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
@@ -88,6 +88,8 @@ struct AppState {
     controller: RefCell<Option<ICoreWebView2Controller>>,
     webview: RefCell<Option<ICoreWebView2>>,
     fullscreen_backup: RefCell<Option<FullscreenBackup>>,
+    pip_active: Cell<bool>,
+    minimized: Cell<bool>,
 }
 
 struct FullscreenBackup {
@@ -625,6 +627,7 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
     });
   }
   window.__dySetPrefs = function(p) { return rpc('setPrefs', p); };
+  window.__dyGetPrefs = function() { return rpc('getPrefs', null); };
   window.__dySave = function(p) { return rpc('save', p); };
   window.__dyPickDir = function() { return rpc('pickDir', null); };
   window.__dySetDir = function(d) { return rpc('setDir', d); };
@@ -833,6 +836,24 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
                 prefs::log_line(&state.data_dir, s);
             }
         }
+        "pipState" => {
+            let active = msg.get("payload").and_then(|v| v.as_bool()).unwrap_or(false);
+            state.pip_active.set(active);
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                if active {
+                    set_memory_target_low(wv, false);
+                } else if state.minimized.get() {
+                    set_memory_target_low(wv, true);
+                    let _ = unsafe {
+                        wv.ExecuteScript(
+                            w!("document.querySelectorAll('video').forEach(function(v){if(v===document.pictureInPictureElement)return;if(!v.paused&&!v.ended)try{v.pause()}catch(e){}});"),
+                            None,
+                        )
+                    };
+                }
+            }
+            prefs::log_line(&state.data_dir, &format!("[pip] active={active}"));
+        }
         "save" => {
             let payload_str = msg
                 .get("payload")
@@ -889,6 +910,13 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
             };
             if let Some(wv) = state.webview.borrow().as_ref() {
                 send_rpc_reply(wv, rpc_id, true, json!(ok));
+            }
+        }
+        "getPrefs" => {
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                let snap = state.prefs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let value = serde_json::to_value(snap).unwrap_or(Value::Null);
+                send_rpc_reply(wv, rpc_id, true, value);
             }
         }
         "pickDir" => {
@@ -1243,13 +1271,15 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                         let _ = wv.add_NewWindowRequested(&nw_handler, &mut nw_token);
                     }
 
-                    let target_h = HSTRING::from(TARGET_URL);
-                    let d1 = state_ctrl.data_dir.clone();
-                    let mut tok_ns = 0i64;
-                    let h_ns = NavigationStartingEventHandler::create(Box::new(move |_, _| {
-                        startup_log(&d1, "event NavigationStarting");
-                        Ok(())
-                    }));
+                      let target_h = HSTRING::from(TARGET_URL);
+                      let d1 = state_ctrl.data_dir.clone();
+                      let state_nav = state_ctrl.clone();
+                      let mut tok_ns = 0i64;
+                      let h_ns = NavigationStartingEventHandler::create(Box::new(move |_, _| {
+                          state_nav.pip_active.set(false);
+                          startup_log(&d1, "event NavigationStarting");
+                          Ok(())
+                      }));
                     unsafe {
                         let _ = wv.add_NavigationStarting(&h_ns, &mut tok_ns);
                     }
@@ -1411,16 +1441,19 @@ unsafe extern "system" fn wnd_proc(
                 }
                 if let Some(wv) = state.webview.borrow().as_ref() {
                     if wparam.0 == SIZE_MINIMIZED as usize {
-                        set_memory_target_low(wv, true);
+                        state.minimized.set(true);
+                        let pip = state.pip_active.get();
+                        set_memory_target_low(wv, !pip);
                         let _ = unsafe {
                             wv.ExecuteScript(
-                                w!("document.querySelectorAll('video').forEach(function(v){if(!v.paused&&!v.ended)try{v.pause()}catch(e){}});"),
+                                w!("document.querySelectorAll('video').forEach(function(v){if(v===document.pictureInPictureElement)return;if(!v.paused&&!v.ended)try{v.pause()}catch(e){}});"),
                                 None,
                             )
                         };
                     } else if wparam.0 == SIZE_RESTORED as usize
                         || wparam.0 == SIZE_MAXIMIZED as usize
                     {
+                        state.minimized.set(false);
                         set_memory_target_low(wv, false);
                     }
                 }
@@ -1577,6 +1610,8 @@ fn main() {
             controller: RefCell::new(None),
             webview: RefCell::new(None),
             fullscreen_backup: RefCell::new(None),
+            pip_active: Cell::new(false),
+            minimized: Cell::new(false),
         });
         let raw_state = Box::into_raw(Box::new(state.clone()));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_state as isize);

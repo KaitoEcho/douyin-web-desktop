@@ -441,7 +441,7 @@
   var fabWinW = window.innerWidth;
   var fabWinH = window.innerHeight;
   var FAB_ZONE_R = 110;
-  var FAB_ZONE_B = 300;
+  var FAB_ZONE_B = 352;
   var currentDelete = null;
   var dialogConfirmAction = null;
   var searchTimer = 0;

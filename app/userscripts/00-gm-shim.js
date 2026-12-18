@@ -229,7 +229,7 @@
     }
     function isOwnNode(node) {
       if (!node || !node.closest) return false;
-      if (node.closest('#dwd-ab-btn, #dwd-fullscreen-btn, #dwd-settings-panel, #dwd-ab-panel, #dq-emoji-manager-host')) return true;
+      if (node.closest('#dwd-ab-btn, #dwd-pip-btn, #dwd-fullscreen-btn, #dwd-settings-panel, #dwd-ab-panel, #dq-emoji-manager-host')) return true;
       if (node.closest('[title="保存当前作品（可选择内容）"], [title="功能开关"]')) return true;
       return false;
     }
@@ -364,8 +364,8 @@
         'html.dwd-placement-modal.dwd-modal-hover [title="保存当前作品（可选择内容）"] { opacity: 1 !important; pointer-events: auto !important; }',
         'html.dwd-placement-modal #dwd-fullscreen-btn:hover,',
         'html.dwd-placement-modal [title="保存当前作品（可选择内容）"]:hover { opacity: 1 !important; background: rgba(255,255,255,.14) !important; }',
-        'html.dwd-placement-modal #dwd-ab-btn, html.dwd-placement-modal #dwd-ab-panel, html.dwd-placement-modal [title="功能开关"], html.dwd-placement-modal #dwd-settings-panel { display: none !important; }',
-        'html.dwd-opening-modal #dwd-fullscreen-btn, html.dwd-opening-modal [title="保存当前作品（可选择内容）"], html.dwd-opening-modal #dwd-ab-btn, html.dwd-opening-modal #dwd-ab-panel, html.dwd-opening-modal [title="功能开关"], html.dwd-opening-modal #dwd-settings-panel { display: none !important; }'
+        'html.dwd-placement-modal #dwd-ab-btn, html.dwd-placement-modal #dwd-pip-btn, html.dwd-placement-modal #dwd-ab-panel, html.dwd-placement-modal [title="功能开关"], html.dwd-placement-modal #dwd-settings-panel { display: none !important; }',
+        'html.dwd-opening-modal #dwd-fullscreen-btn, html.dwd-opening-modal [title="保存当前作品（可选择内容）"], html.dwd-opening-modal #dwd-ab-btn, html.dwd-opening-modal #dwd-pip-btn, html.dwd-opening-modal #dwd-ab-panel, html.dwd-opening-modal [title="功能开关"], html.dwd-opening-modal #dwd-settings-panel { display: none !important; }'
       ].join('\n');
       (document.head || document.documentElement).appendChild(style);
     }
@@ -511,7 +511,7 @@
       var vw = window.innerWidth || 0, vh = window.innerHeight || 0;
       var colLeft = vw - api.right - 34;
       var colRight = vw - api.right;
-      return x >= colLeft - 60 && x <= colRight + 60 && y > vh - 300;
+      return x >= colLeft - 60 && x <= colRight + 60 && y > vh - 352;
     };
     function scheduleSync() {
       if (syncFrame) return;
@@ -635,7 +635,7 @@
   })();
 
   // 右下角齿轮（位于下载按钮正下方）：鼠标靠近右下角时才淡入，平时完全隐藏。
-  var ZONE_R = 110, ZONE_B = 300;
+  var ZONE_R = 110, ZONE_B = 352;
   var winW = window.innerWidth, winH = window.innerHeight;
   var lastInside = false, lastMoveTs = 0;
 
@@ -889,6 +889,22 @@
       window.__DY_PREFS = base;
       var info = readAbPrefs();
       window.dispatchEvent(new CustomEvent('dwd-ab-settings', { detail: info }));
+      return base;
+    });
+  }
+  function readPipPref() {
+    var p = window.__DY_PREFS || {};
+    return p.pipEnabled === true;
+  }
+  function savePipPref(enabled) {
+    if (typeof window.__dySetPrefs !== 'function') return Promise.reject(new Error('当前环境无法保存设置'));
+    var base = Object.assign({}, window.__DY_PREFS || {}, { pipEnabled: !!enabled });
+    return Promise.resolve().then(function () {
+      return window.__dySetPrefs(JSON.stringify(base));
+    }).then(function (ok) {
+      if (ok === false) throw new Error('保存失败');
+      window.__DY_PREFS = base;
+      window.dispatchEvent(new CustomEvent('dwd-pip-settings', { detail: { enabled: !!enabled } }));
       return base;
     });
   }
@@ -1699,7 +1715,7 @@
     }
 
     if (!enhReady) {
-      enhNote.textContent = '未启用「网页体验增强」。以下增强项暂不可用；请先在「常规」中启用并重启。A-B 循环可独立使用。';
+      enhNote.textContent = '未启用「网页体验增强」。以下增强项暂不可用；请先在「常规」中启用并重启。A-B 循环、画中画可独立使用。';
       setTone(enhNote, 'warning');
     }
     function addEnhRow(key, label, dialog, dialogLabel) {
@@ -1796,6 +1812,32 @@
         abAutoCb.disabled = false;
         abMsg.textContent = '保存失败：' + ((e && e.message) || '未知错误');
         abMsg.classList.add('is-show');
+      });
+    });
+    var pipRow = mk('div', 'dwd-set-enh-row');
+    var pipLabel = document.createElement('label');
+    var pipCb = document.createElement('input');
+    pipCb.type = 'checkbox';
+    pipCb.setAttribute('data-pip-enabled', '1');
+    pipCb.checked = readPipPref();
+    pipCb.title = '开启或关闭原生画中画按钮（实验性）';
+    pipLabel.appendChild(pipCb);
+    pipLabel.appendChild(mk('span', '', '画中画（实验性）'));
+    pipRow.appendChild(pipLabel);
+    var pipMsg = mk('div', 'dwd-set-ab-msg');
+    enhance.appendChild(pipRow);
+    enhance.appendChild(pipMsg);
+    pipCb.addEventListener('change', function () {
+      var want = pipCb.checked;
+      pipCb.disabled = true;
+      pipMsg.classList.remove('is-show');
+      savePipPref(want).then(function () {
+        pipCb.disabled = false;
+      }).catch(function (e) {
+        pipCb.checked = !want;
+        pipCb.disabled = false;
+        pipMsg.textContent = '保存失败：' + ((e && e.message) || '未知错误');
+        pipMsg.classList.add('is-show');
       });
     });
     ENH_ROWS.forEach(function (o) { addEnhRow(o.k, o.label, o.dialog, o.dialogLabel); });
@@ -2127,6 +2169,18 @@
     GM_info: { script: { name: 'injected', version: '1.0' }, scriptHandler: 'launcher', version: '1.0' },
     unsafeWindow: window
   });
+
+  // Launch-time injected prefs are a snapshot; refresh from the host so F5/new documents
+  // see settings just saved in this process (e.g. PiP enabled/disabled).
+  (function refreshLivePrefs() {
+    if (typeof window.__dyGetPrefs !== 'function') return;
+    Promise.resolve().then(function () { return window.__dyGetPrefs(); }).then(function (server) {
+      if (!server || typeof server !== 'object') return;
+      var merged = Object.assign({}, window.__DY_PREFS || {}, server);
+      window.__DY_PREFS = merged;
+      window.dispatchEvent(new CustomEvent('dwd-prefs-refreshed', { detail: merged }));
+    }).catch(function () {});
+  })();
 
   if (document.documentElement) ensureButton();
   else document.addEventListener('DOMContentLoaded', ensureButton, { once: true });
