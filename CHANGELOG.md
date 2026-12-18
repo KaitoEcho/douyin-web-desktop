@@ -2,6 +2,11 @@
 
 这里保存各版本的详细变更。安装和使用请看 [README](README.md)，接手维护请看 [docs/HANDOVER.md](docs/HANDOVER.md)。
 
+## v2.6.0（2026-12-18，正式版）
+
+- 画中画（实验性）支持在 PiP 小窗内刷视频：鼠标在原生 PiP 窗口上滚动滚轮（向下＝下一条，向上＝上一条），自动切到下一条／上一条并重新进入 PiP。Rust 宿主通过进程级低级鼠标钩子识别落在**本应用 WebView2 所属** PiP 窗口内的滚轮（校验窗口进程祖先、650ms 节流），仅在 PiP 活跃时用 CDP `Runtime.evaluate`（`userGesture: true`）调用页面只读命令入口 `__DWD_PIP_CMD__`。页面 `23-pip.user.js` 的 `switchVideo()` 先确认页面有原生上下切换箭头（没有则提示并保持当前播放），再退出旧 PiP、点击原生切换箭头、等待新的 feed-active/弹层视频就绪、解除 `disablepictureinpicture` 后重新 `requestPictureInPicture()`；主窗最小化（页面 hidden）时改用 feed-active 标记与完整 rect 选择新视频并恢复播放，找不到时继续等待而不误选预加载视频。1.5s 冷却避免滚动惯性重复触发；切换中关闭开关会立即退出并复位宿主状态；`05-background-manager.js` 在切换期间跳过后台暂停；PiP 状态在切换期间保持，不触发低内存。
+- 安全加固：移除媒体键 `pipSwitch` 消息路径，不接管站点 MediaSession；宿主不再信任页面可写的任意全局函数，命令入口设为不可写不可配置，且只在 `pipActive` 为真时由真实滚轮事件触发；钩子只响应当前应用进程树拥有的 Chromium PiP 窗口。
+
 ## v2.5.0（2026-12-18，正式版）
 
 - 新增实验性「画中画」基础脚本 `23-pip.user.js`（默认关闭，设置 → 增强独立开关 `pipEnabled`）：右下角按钮列顶部出现 PiP 图标，点击后调用 Windows/WebView2 原生 `video.requestPictureInPicture()`，提供置顶小窗；只在用户点击时解除抖音 `disablepictureinpicture` 标记。当前小窗控件由浏览器提供，不做自绘 UI；本机实测 Document PiP 不可用。

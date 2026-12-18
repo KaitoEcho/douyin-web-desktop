@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT - Copyright (c) 2026 YG */
 /* 画中画（实验性）：原生 video PiP，默认关闭；由设置 → 增强里的独立开关启用。
- * 不复制站点视频节点，不接管站点 MediaSession；只调用原生 PiP 并提供悬浮按钮。
+ * 不复制站点视频节点；宿主捕获 PiP 窗口滚轮后调用本脚本的只读命令入口切换视频。
  */
 (function () {
   'use strict';
@@ -10,7 +10,10 @@
   var state = {
     enabled: false,
     video: null,
-    insideZone: false
+    insideZone: false,
+    switching: false,
+    switchToken: 0,
+    lastSwitchAt: 0
   };
   var btnHideTimer = 0;
   var toastTimer = 0;
@@ -120,6 +123,9 @@
     renderButton();
     if (!ui.btn) return;
     if (!state.enabled) {
+      state.switchToken++;
+      state.switching = false;
+      window.__DWD_PIP_SWITCHING__ = false;
       ui.btn.style.display = 'none';
       ui.btn.tabIndex = -1;
       ui.btn.classList.remove('is-visible', 'is-active');
@@ -128,6 +134,9 @@
       if (document.pictureInPictureElement) {
         try { document.exitPictureInPicture().catch(function () {}); } catch (e) {}
       }
+      state.video = null;
+      notifyHost(false);
+      renderButton();
       return;
     }
     ui.btn.style.display = 'flex';
@@ -162,19 +171,28 @@
     return { area: w * h, width: r.width, height: r.height };
   }
 
-  function pickVideo() {
+  function pickVideo(exclude, strict) {
     var pip = document.pictureInPictureElement;
-    if (pip && pip.isConnected) return pip;
+    if (pip && pip !== exclude && pip.isConnected) return pip;
     var vids = document.querySelectorAll('video');
     var candidates = [];
+    var hidden = !!(document.hidden || document.visibilityState === 'hidden');
     for (var i = 0; i < vids.length; i++) {
       var v = vids[i];
+      if (v === exclude) continue;
       if (!v.isConnected || v.ended || v.readyState < 1) continue;
       var cs = null;
       try { cs = getComputedStyle(v); } catch (e) {}
       if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) continue;
       var box = visibleBox(v);
-      if (box.area < 1600 || box.area < 0.08 * Math.max(1, box.width * box.height)) continue;
+      if (hidden) {
+        // While the host window is minimized the site stops laying out the
+        // feed, so the new active slide may still sit at top:991 offscreen.
+        // Use its full box; the active-feed marker below picks the right one.
+        var full = v.getBoundingClientRect();
+        if (full.width < 40 || full.height < 40) continue;
+        box = { area: full.width * full.height, width: full.width, height: full.height };
+      } else if (box.area < 1600 || box.area < 0.08 * Math.max(1, box.width * box.height)) continue;
       candidates.push({
         v: v,
         box: box,
@@ -198,6 +216,10 @@
           if (score > modalScore) { modalScore = score; chosenModal = c.modal; }
         });
         pool = modalCands.filter(function (c) { return c.modal === chosenModal; });
+      } else if (strict) {
+        // 切换时只接受已迁移到新视频的 feed-active 标记或当前弹层，
+        // 不把离屏预加载/相邻视频误当成当前视频。
+        return null;
       }
     }
     var best = null;
@@ -211,6 +233,140 @@
       if (score > bestScore) { bestScore = score; best = c.v; }
     });
     return best;
+  }
+
+  function wait(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  function findSwitchArrow(dir) {
+    var sel = dir > 0 ? '[data-e2e="video-switch-next-arrow"]' : '[data-e2e="video-switch-prev-arrow"]';
+    var arrows = document.querySelectorAll(sel);
+    var best = null, bestArea = 0;
+    for (var i = 0; i < arrows.length; i++) {
+      var arrow = arrows[i];
+      var sw = arrow.closest ? arrow.closest('.xgplayer-playswitch') : null;
+      if (!sw || sw.classList.contains('filter-bg')) continue;
+      var cs = null;
+      try { cs = getComputedStyle(sw); } catch (e) {}
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) continue;
+      var r = arrow.getBoundingClientRect();
+      var area = r.width * r.height;
+      if (area > bestArea) { bestArea = area; best = arrow; }
+    }
+    return best;
+  }
+
+  function triggerNativeSwitch(dir) {
+    var arrow = findSwitchArrow(dir);
+    if (arrow) {
+      try { arrow.click(); return true; } catch (e) {}
+    }
+    var key = dir > 0 ? 'ArrowDown' : 'ArrowUp';
+    var code = dir > 0 ? 40 : 38;
+    var target = document.activeElement || document.body || document.documentElement;
+    var ev = new KeyboardEvent('keydown', { key: key, code: key, keyCode: code, which: code, bubbles: true, cancelable: true });
+    try { target.dispatchEvent(ev); } catch (e2) {}
+    try { document.dispatchEvent(ev); } catch (e3) {}
+    return false;
+  }
+
+  async function switchVideo(dir) {
+    if (!state.enabled || state.switching) return false;
+    // Rapid wheel notches while the feed is still sliding would be swallowed by
+    // Douyin's transition; keep a short cooldown instead of losing PiP entirely.
+    if (Date.now() - state.lastSwitchAt < 1500) return false;
+    if (!supported()) {
+      showToast('当前 WebView2 不支持原生画中画');
+      return false;
+    }
+    if (!findSwitchArrow(dir)) {
+      // 精选等没有原生上下切换箭头的页面：不要退出正在播放的 PiP。
+      showToast('当前页面不支持切换视频');
+      return false;
+    }
+    state.lastSwitchAt = Date.now();
+    var token = ++state.switchToken;
+    state.switching = true;
+    window.__DWD_PIP_SWITCHING__ = true;
+    var oldVideo = state.video || document.pictureInPictureElement;
+    var oldSrc = oldVideo ? (oldVideo.currentSrc || oldVideo.src || '') : '';
+    try {
+      if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    } catch (e) {}
+    if (token !== state.switchToken) return false;
+    triggerNativeSwitch(dir);
+    var deadline = Date.now() + 5000;
+    var next = null;
+    while (Date.now() < deadline && token === state.switchToken) {
+      await wait(120);
+      var cand = pickVideo(oldVideo, true);
+      if (cand && cand.isConnected && !cand.ended && cand.readyState >= 2) { next = cand; break; }
+      if (oldVideo && oldVideo.isConnected && !oldVideo.ended && oldVideo.readyState >= 2
+        && (oldVideo.currentSrc || oldVideo.src || '') !== oldSrc) {
+        next = oldVideo;
+        break;
+      }
+    }
+    if (token !== state.switchToken) return false;
+    if (!next) {
+      state.switching = false;
+      window.__DWD_PIP_SWITCHING__ = false;
+      state.video = null;
+      notifyHost(false);
+      renderButton();
+      showToast(dir > 0 ? '没有找到下一视频' : '没有找到上一视频');
+      return false;
+    }
+    try {
+      next.disablePictureInPicture = false;
+      if (next.hasAttribute('disablepictureinpicture')) next.removeAttribute('disablepictureinpicture');
+      try { await next.play(); } catch (e4) {}
+      if (token !== state.switchToken) return false;
+      await next.requestPictureInPicture();
+      if (token !== state.switchToken || !state.enabled) {
+        try { await document.exitPictureInPicture(); } catch (e6) {}
+        state.video = null;
+        state.switching = false;
+        window.__DWD_PIP_SWITCHING__ = false;
+        notifyHost(false);
+        renderButton();
+        return false;
+      }
+      state.video = next;
+      state.switching = false;
+      window.__DWD_PIP_SWITCHING__ = false;
+      if (next.paused) { try { await next.play(); } catch (e5) {} }
+      notifyHost(true);
+      renderButton();
+      return true;
+    } catch (err) {
+      state.switching = false;
+      window.__DWD_PIP_SWITCHING__ = false;
+      state.video = null;
+      notifyHost(false);
+      renderButton();
+      showToast('切换视频失败：' + errorText(err));
+      return false;
+    }
+  }
+
+  // Host calls this single command entry via CDP with userGesture. Keep it
+  // non-writable/non-configurable so page scripts cannot replace it with
+  // arbitrary code that would inherit the host-granted user activation.
+  try {
+    Object.defineProperty(window, '__DWD_PIP_CMD__', {
+      value: function (direction) {
+        return switchVideo(direction === 'prev' || direction === -1 ? -1 : 1);
+      },
+      writable: false,
+      configurable: false,
+      enumerable: false
+    });
+  } catch (e) {
+    window.__DWD_PIP_CMD__ = function (direction) {
+      return switchVideo(direction === 'prev' || direction === -1 ? -1 : 1);
+    };
   }
 
   function errorText(err) {
@@ -281,12 +437,17 @@
     document.addEventListener('enterpictureinpicture', function (ev) {
       var v = ev.target;
       if (!v || v.tagName !== 'VIDEO') return;
+      if (!state.enabled) {
+        try { var pe = document.exitPictureInPicture(); if (pe && pe.catch) pe.catch(function () {}); } catch (e) {}
+        return;
+      }
       state.video = v;
       notifyHost(true);
       renderButton();
     }, true);
     document.addEventListener('leavepictureinpicture', function () {
       if (document.pictureInPictureElement) return;
+      if (state.switching) return;
       state.video = null;
       notifyHost(false);
       renderButton();

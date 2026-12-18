@@ -15,8 +15,9 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicIsize, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
@@ -32,6 +33,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
@@ -50,8 +54,155 @@ const WINDOW_CLASS: PCWSTR = w!("DouyinWebDesktopWindow");
 const WINDOW_TITLE: PCWSTR = w!("抖音（非官方）");
 const TARGET_URL: &str = "https://www.douyin.com/?recommend=1";
 const WM_APP_POST_JSON: u32 = WM_APP + 1;
+const WM_APP_PIP_WHEEL: u32 = WM_APP + 2;
 static TRACE_T0: OnceLock<Instant> = OnceLock::new();
 static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+static PIP_MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+static PIP_WHEEL_HOOK: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+static PIP_LAST_WHEEL_TICK: AtomicU64 = AtomicU64::new(0);
+
+fn process_is_descendant_of_self(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let self_pid = std::process::id();
+    if pid == self_pid {
+        return true;
+    }
+    unsafe {
+        let snap = match CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            Ok(h) => h,
+            Err(_) => return false,
+        };
+        let mut entry = PROCESSENTRY32W::default();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut parents: HashMap<u32, u32> = HashMap::new();
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+        let mut cur = pid;
+        for _ in 0..12 {
+            if cur == self_pid {
+                return true;
+            }
+            match parents.get(&cur).copied() {
+                Some(p) if p != 0 && p != cur => cur = p,
+                _ => break,
+            }
+        }
+        false
+    }
+}
+
+unsafe extern "system" fn pip_mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && wparam.0 as u32 == WM_MOUSEWHEEL {
+        let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+        let delta = ((info.mouseData >> 16) as u16 as i16) as i32;
+        let main_hwnd = PIP_MAIN_HWND.load(Ordering::Relaxed);
+        if delta != 0 && main_hwnd != 0 {
+            let mut pip_rect = None;
+            for title in [w!("画中画"), w!("Picture in picture")] {
+                if let Ok(pip) = FindWindowW(w!("Chrome_WidgetWin_1"), title) {
+                    let mut pid = 0u32;
+                    unsafe { GetWindowThreadProcessId(pip, Some(&mut pid)) };
+                    // Only react to the PiP window owned by this app's own
+                    // WebView2 process tree, never another Chromium browser.
+                    if !process_is_descendant_of_self(pid) {
+                        continue;
+                    }
+                    let mut rect = RECT::default();
+                    if GetWindowRect(pip, &mut rect).is_ok() {
+                        pip_rect = Some(rect);
+                        break;
+                    }
+                }
+            }
+            if let Some(rect) = pip_rect {
+                let inside = info.pt.x >= rect.left
+                    && info.pt.x <= rect.right
+                    && info.pt.y >= rect.top
+                    && info.pt.y <= rect.bottom;
+                if inside {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let last = PIP_LAST_WHEEL_TICK.load(Ordering::Relaxed);
+                    if now.saturating_sub(last) >= 650 {
+                        PIP_LAST_WHEEL_TICK.store(now, Ordering::Relaxed);
+                        let dir: usize = if delta > 0 { 1 } else { usize::MAX };
+                        let _ = PostMessageW(
+                            Some(HWND(main_hwnd as *mut core::ffi::c_void)),
+                            WM_APP_PIP_WHEEL,
+                            WPARAM(dir),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+fn install_pip_wheel_hook() -> i32 {
+    if !PIP_WHEEL_HOOK.load(Ordering::Relaxed).is_null() {
+        return 0;
+    }
+    let hmod = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    match unsafe {
+        SetWindowsHookExW(
+            WH_MOUSE_LL,
+            Some(pip_mouse_hook),
+            Some(HINSTANCE(hmod.0)),
+            0,
+        )
+    } {
+        Ok(hook) => {
+            PIP_WHEEL_HOOK.store(hook.0, Ordering::Relaxed);
+            0
+        }
+        Err(e) => {
+            PIP_WHEEL_HOOK.store(std::ptr::null_mut(), Ordering::Relaxed);
+            e.code().0
+        }
+    }
+}
+
+fn set_pip_wheel_active(active: bool, hwnd: HWND) {
+    if active {
+        PIP_MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+    } else {
+        PIP_MAIN_HWND.store(0, Ordering::Relaxed);
+    }
+}
+
+fn call_pip_cmd(wv: &ICoreWebView2, cmd: &str) {
+    // The input is real user input (PiP window wheel or media key) but targets
+    // Chromium's overlay rather than the page DOM. Mark the page command as
+    // user-initiated so requestPictureInPicture() is allowed after leaving PiP.
+    let expression = format!("window.__DWD_PIP_CMD__&&window.__DWD_PIP_CMD__('{cmd}')");
+    let params = json!({
+        "expression": expression,
+        "userGesture": true,
+        "awaitPromise": true
+    })
+    .to_string();
+    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+    let _ = unsafe {
+        wv.CallDevToolsProtocolMethod(
+            &HSTRING::from("Runtime.evaluate"),
+            &HSTRING::from(params),
+            &handler,
+        )
+    };
+}
 
 fn shared_http_agent() -> &'static ureq::Agent {
     HTTP_AGENT.get_or_init(|| {
@@ -839,6 +990,7 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
         "pipState" => {
             let active = msg.get("payload").and_then(|v| v.as_bool()).unwrap_or(false);
             state.pip_active.set(active);
+            set_pip_wheel_active(active, state.hwnd);
             if let Some(wv) = state.webview.borrow().as_ref() {
                 if active {
                     set_memory_target_low(wv, false);
@@ -1277,6 +1429,7 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                       let mut tok_ns = 0i64;
                       let h_ns = NavigationStartingEventHandler::create(Box::new(move |_, _| {
                           state_nav.pip_active.set(false);
+                          set_pip_wheel_active(false, state_nav.hwnd);
                           startup_log(&d1, "event NavigationStarting");
                           Ok(())
                       }));
@@ -1460,6 +1613,19 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_APP_PIP_WHEEL => {
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                if state.pip_active.get() {
+                if let Some(wv) = state.webview.borrow().as_ref() {
+                    let cmd = if wparam.0 as isize > 0 { "prev" } else { "next" };
+                    call_pip_cmd(wv, cmd);
+                    prefs::log_line(&state.data_dir, &format!("[pip] wheel cmd={cmd}"));
+                }
+                }
+            }
+            LRESULT(0)
+        }
         WM_APP_POST_JSON => {
             if lparam.0 != 0 {
                 let boxed = unsafe { Box::from_raw(lparam.0 as *mut String) };
@@ -1615,6 +1781,11 @@ fn main() {
         });
         let raw_state = Box::into_raw(Box::new(state.clone()));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_state as isize);
+        let wheel_hook_code = install_pip_wheel_hook();
+        prefs::log_line(
+            &data_dir,
+            &format!("[pip] wheel hook install code={wheel_hook_code}"),
+        );
 
         let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
         trace(&data_dir, "window created+shown; calling setup_webview");
