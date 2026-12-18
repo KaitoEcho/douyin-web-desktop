@@ -13,7 +13,7 @@ static PREFS_IO_LOCK: Mutex<()> = Mutex::new(());
 
 pub const DEFAULT_PARSE_API: &str = "https://parse.rcuts.com:8443/v1/parse";
 pub const PREFS_SCHEMA_VERSION: u64 = 1;
-const KNOWN_PREF_KEYS: [&str; 11] = [
+const KNOWN_PREF_KEYS: [&str; 13] = [
     "media",
     "music",
     "cover",
@@ -25,13 +25,14 @@ const KNOWN_PREF_KEYS: [&str; 11] = [
     "skippedVersion",
     "disabled_scripts",
     "fullscreenShortcut",
+    "abLoopEnabled",
+    "abLoopAutoJump",
 ];
 
 /// 默认关闭的增强类脚本：用户需在设置中显式开启，自行承担平台协议与使用风险。
 pub const DEFAULT_DISABLED_SCRIPTS: &[&str] = &[
     "10-frequenk-enhancer.user.js",
     "17-glass-nav.js",
-    "18-hide-assistant.js",
     "21-emoji-manager.js",
 ];
 
@@ -127,6 +128,10 @@ pub struct Prefs {
     pub skipped_version: Option<String>,
     #[serde(rename = "fullscreenShortcut", skip_serializing_if = "Option::is_none")]
     pub fullscreen_shortcut: Option<String>,
+    #[serde(rename = "abLoopEnabled")]
+    pub ab_loop_enabled: bool,
+    #[serde(rename = "abLoopAutoJump")]
+    pub ab_loop_auto_jump: bool,
     pub disabled_scripts: Vec<String>,
 }
 
@@ -143,6 +148,8 @@ impl Default for Prefs {
             parse_api: None,
             skipped_version: None,
             fullscreen_shortcut: None,
+            ab_loop_enabled: true,
+            ab_loop_auto_jump: true,
             disabled_scripts: default_disabled_scripts(),
         }
     }
@@ -302,6 +309,8 @@ fn prefs_from_data(data: &Map<String, Value>) -> Prefs {
         skipped_version: as_opt_string(data, "skippedVersion"),
         fullscreen_shortcut: as_opt_string(data, "fullscreenShortcut")
             .and_then(|raw| normalize_fullscreen_shortcut(&raw)),
+        ab_loop_enabled: as_bool_or(data, "abLoopEnabled", defaults.ab_loop_enabled),
+        ab_loop_auto_jump: as_bool_or(data, "abLoopAutoJump", defaults.ab_loop_auto_jump),
         disabled_scripts,
     }
 }
@@ -381,9 +390,9 @@ fn build_flat_document(
         Ok(Value::Object(map)) => map,
         _ => Map::new(),
     };
-    // Prefs::disabled_scripts has skip_serializing_if = is_empty for the flat RPC
-    // shape. Persist it explicitly so an intentional empty list round-trips
-    // instead of being omitted and later mistaken for "missing -> defaults".
+    // Persist disabled_scripts explicitly so an intentional empty list
+    // round-trips instead of being omitted and later mistaken for
+    // "missing -> defaults".
     root.insert(
         "disabled_scripts".to_string(),
         Value::Array(
@@ -540,6 +549,7 @@ mod tests {
         assert_eq!(p.save_dir, None);
         assert_eq!(p.parse_api, None);
         assert_eq!(p.skipped_version, None);
+        assert!(p.ab_loop_enabled && p.ab_loop_auto_jump);
         assert_eq!(p.disabled_scripts, default_scripts());
         assert!(
             !prefs_path(&td.path).exists(),
@@ -627,12 +637,14 @@ mod tests {
             parse_api: Some("https://parse.example.invalid/v1".to_string()),
             skipped_version: Some("2.2.8-test".to_string()),
             fullscreen_shortcut: Some("Ctrl+Alt+F".to_string()),
+            ab_loop_enabled: false,
+            ab_loop_auto_jump: false,
             disabled_scripts: vec![],
         };
         write_prefs(&td.path, &p).unwrap();
         let stored = read_raw(&td);
         let root = stored.as_object().unwrap();
-        assert_eq!(root.len(), 12, "flat v1 stores schemaVersion plus the eleven preference keys");
+        assert_eq!(root.len(), 14, "flat v1 stores schemaVersion plus the thirteen preference keys");
         assert_eq!(root["schemaVersion"], json!(PREFS_SCHEMA_VERSION));
         assert!(root.get("data").is_none(), "canonical storage is flat, not an envelope");
         assert_eq!(
@@ -644,6 +656,8 @@ mod tests {
         assert_eq!(stored["parseApi"], json!("https://parse.example.invalid/v1"));
         assert_eq!(stored["skippedVersion"], json!("2.2.8-test"));
         assert_eq!(stored["fullscreenShortcut"], json!("Ctrl+Alt+F"));
+        assert_eq!(stored["abLoopEnabled"], json!(false));
+        assert_eq!(stored["abLoopAutoJump"], json!(false));
         assert_eq!(read_prefs(&td.path), p, "empty list survives roundtrip");
 
         // Outward RPC / init-script serialization stays flat (no schemaVersion field).
@@ -655,6 +669,8 @@ mod tests {
         assert_eq!(flat["parseApi"], json!("https://parse.example.invalid/v1"));
         assert_eq!(flat["skippedVersion"], json!("2.2.8-test"));
         assert_eq!(flat["fullscreenShortcut"], json!("Ctrl+Alt+F"));
+        assert_eq!(flat["abLoopEnabled"], json!(false));
+        assert_eq!(flat["abLoopAutoJump"], json!(false));
 
         // Updating a field keeps flat v1 and all other values.
         let mut p2 = p.clone();
@@ -881,6 +897,12 @@ mod tests {
         for invalid in ["", "F", "F0", "F25", "F011", "A", "Shift+A", "7", "Enter", "Space", "Alt+F4", "Ctrl+Ctrl+F", "Ctrl+Alt+Delete"] {
             assert_eq!(normalize_fullscreen_shortcut(invalid), None, "{invalid} must be rejected");
         }
+    }
+
+    #[test]
+    fn removed_assistant_script_is_not_default_disabled() {
+        assert_eq!(DEFAULT_DISABLED_SCRIPTS.len(), 3);
+        assert!(!DEFAULT_DISABLED_SCRIPTS.contains(&"18-hide-assistant.js"));
     }
 
     #[test]

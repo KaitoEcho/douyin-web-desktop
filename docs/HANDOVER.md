@@ -1,7 +1,7 @@
 # 项目交接手册
 
 > 面向下一个维护这个仓库的人，或者下一个 AI。
-> 更新基准：**v2.3.1 / 2026-12-18**。行为以源码和实测为准，本文解释“为什么”。
+> 更新基准：**v2.4.0 / 2026-12-18**。行为以源码和实测为准，本文解释“为什么”。
 
 ## 1. 先用一分钟认识它
 
@@ -32,7 +32,7 @@ Douyin Web Desktop 是一个个人维护的 Windows 桌面壳：把 `www.douyin.
 
 ## 3. 当前版本与完成度
 
-当前正式版 **v2.3.1**，GitHub `main` 最新提交应为 `release: v2.3.1` 或其后继文档提交。
+当前正式发布版 **v2.4.0**：包含 18 号空开关清理、A-B 循环基础脚本、设置页固定尺寸与增强子页重构、候选脚本研究文档，以及**实验性（未完成）的悬浮按钮窗口/弹层自适应**（现状、目标与限制见 README 同名章节）。
 
 ### 用户已经能用的
 
@@ -40,6 +40,8 @@ Douyin Web Desktop 是一个个人维护的 Windows 桌面壳：把 `www.douyin.
 - F11／右下角按钮进入无边框全屏，覆盖整块显示器与任务栏；退出恢复进入前的最大化或普通窗口。
 - 全屏快捷键可在设置里录制自定义，立即生效并持久化。
 - 原先一整列的脚本设置改成 340px 分页设置面板：常规、增强、更新、账号。
+- 增强页在「网页体验增强」未启用时仍显示全部 8 个开关和配置入口，但全部置灰禁用，并提示到「常规」启用并重启。
+- 右下角 AB 圆钮打开 A-B 循环：可设 A、设 B、清除，播放到 B 自动跳回 A；A=0 可用，切换视频自动清理，独立于 10 号增强。AB 圆钮由「设置 → 增强」中的独立开关控制（默认开），与齿轮一样靠近右下角时渐入、离开后淡出；自定义设置可控制设好循环后是否立即跳到 A 点（默认开）。
 - 下载当前作品六类资源、可选解析接口、真实成功/失败反馈。
 - 表情包管理：虚拟网格、批量删除及核对、下载 PNG/GIF/WebP、长按拖出。
 - 签名自动更新：检查、预下载、校验 SHA256 + Ed25519、事务替换、回滚。
@@ -52,6 +54,7 @@ Douyin Web Desktop 是一个个人维护的 Windows 桌面壳：把 `www.douyin.
 - **偶发重开长时间黑屏还没有定论**。现有证据不足以归因于抖音、网络、WebView2 或宿主。v2.3.0 起有常驻阶段日志，但尚未拿到一次覆盖故障的完整 trace；不要宣称已修复。
 - **长时间运行内存增长主要来自 WebView2 侧**：已有观测是 JS Heap 平稳而渲染进程涨到数 GB，F5 会回落，但缺少对象级根因证据。不要把它描述成确定性泄漏。
 - **v2.3.1 发布 ZIP 里的中文使用说明文件名在 Windows PowerShell 5.1 下可能乱码**。程序、签名、自动更新均不受影响；已发布资产不可覆盖，修复需在后续版本处理构建脚本的 UTF-8 读取方式。
+- **18 号「隐藏智能助手」已清理**：它只隐藏未打包的 13 号 SmartFeed 悬浮球，已从 `00-gm-shim.js`、默认禁用列表和安装包删除 `18-hide-assistant.js`。不要因为旧配置的 `disabled_scripts` 里还可能残留该文件名而恢复空开关；旧字段保留不影响加载。
 
 ## 4. 架构：谁在做什么
 
@@ -84,11 +87,13 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 | `app/userscripts/11-akface-fullscreen.user.js` | akface 全屏优化修改版 | GPL-3.0；与原生无边框全屏不是同一层功能 |
 | `app/userscripts/16-save-video.js` | ⬇ 下载按钮、下载内容面板、默认下载选项、保存目录、解析接口 | 当前作品锁定策略保守，别为“多下几个”放宽错认 |
 | `app/userscripts/17-glass-nav.js` | 隐藏左侧四个入口 | 默认关闭，可选 |
-| `app/userscripts/18-hide-assistant.js` | 隐藏智能助手悬浮球 | 默认关闭，可选 |
 | `app/userscripts/20-layout-lab.js` | 布局实验 | 默认关闭的历史实验，不在正式脚本开关中 |
 | `app/userscripts/21-emoji-manager.js` | 收藏表情管理 v2.2.2 | 大文件；改前读 `docs/emoji-manager/` |
+| `app/userscripts/22-ab-loop.user.js` | A-B 循环基础脚本（自有 MIT，始终加载，不在默认禁用列表；由偏好 `abLoopEnabled` 控制功能开关，默认开；`abLoopAutoJump` 控制设好后自动跳到 A，默认开） | 独立实现，不复制 GPL 的 chimo 代码；用 `requestAnimationFrame` 仅面板开启或循环播放时检查，切视频清状态；按钮与齿轮同用右下角悬停区域（右 110、下 300）渐入淡出 |
 | `scripts/release.ps1` / `build-portable.ps1` / `sign-release.mjs` / `verify-release.mjs` | 唯一允许的发布链路 | 版本必须一致，签名必带，禁止手工传资产 |
 | `docs/` | 交接、发布检查、专题设计、历史研发 | 新行为先改事实源文档，别只在聊天里说 |
+
+候选用户脚本（h5player、抖音 Web UI 定制器、chimo-chimo-loop、喜欢收藏管理器）的源码研究与去重名单见 [`docs/USERSCRIPT_RESEARCH.md`](USERSCRIPT_RESEARCH.md)；该文档只记录评估，不代表已经接入。
 
 ## 5. 关键运行流程
 
@@ -116,6 +121,7 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 
 - 磁盘是扁平 JSON，带 `schemaVersion: 1`；支持旧 v0/信封迁移，未知字段保留，损坏原件不覆写。写入走临时文件+改名并串行化。
 - 注入时 `Prefs` 被序列化为 `window.__DY_PREFS`。**`disabled_scripts` 即使为空数组也必须序列化**，否则页面回传偏好时缺失字段会被反序列化成默认禁用列表。
+- A-B 设置是平铺偏好 `abLoopEnabled`、`abLoopAutoJump`（布尔，缺失/类型错误回退 `true`）；旧 JSON 没有这两字段时默认开启，保留未知字段与其他字段独立解析。`00-gm-shim.js` 的 `saveAbPrefs` 通过 `__dySetPrefs` 立即保存并广播 `dwd-ab-settings`；`22-ab-loop.user.js` 监听后即时启用/停用、清理循环并更新按钮显示。不要只写 localStorage 绕过偏好。
 - 当前字段：下载类型 `media/music/cover/music_cover/avatar/text`、`saveDir`、`parseApi`、`skippedVersion`、`disabled_scripts`、`fullscreenShortcut`。
 - `fullscreenShortcut` 是可缺省 Option；缺省等价 F11。Rust `parse_fullscreen_shortcut` 与页面 `window.__dyShortcut` 负责校验/规范化；`setPrefs` 收到缺失或非法值会保留旧值。
 - 任意设置保存都要基于完整 `window.__DY_PREFS` 合并，不能只提交自己关心的几个字段，除非 Rust 端明确保留缺省字段。
@@ -135,17 +141,53 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 ### 5.4 页面设置面板
 
 - `00-gm-shim.js` 的 `renderPanel()` 每次打开按当前状态重建 DOM；CSS 在 `PANEL_CSS`，前缀 `dwd-set-*`。
+- 面板统一固定尺寸：`width: 360px; height: 500px;`（视口不足时由 `max-width: calc(100vw - 96px)`、`max-height: calc(100vh - 120px)` 收缩）；`.dwd-set-body`/`.dwd-set-subcontent` 为 `flex:1; min-height:0; overflow-y:auto`，超出用鼠标滚轮垂直滚动，不要改回随内容无限增高。
 - 分页：常规（全屏快捷键、启动脚本）、增强（即时开关/配置入口）、更新、账号（Cookie）。一次只显示一页。
 - 普通复选框用于“保存后重启生效”的脚本；即时增强项用拨动开关（CSS `appearance:none` 自己画），不要混用两种语义。
+- `window.__DY_ENHANCER__` 不可用/`available()` 为 false 时，增强页仍渲染 `ENH_ROWS` 与「自动清屏」全部 8 行和底部工具，但统一 `is-disabled`、输入和按钮 `disabled`、行 `aria-disabled=true`，提示先启用网页体验增强并重启；不要恢复成空白页。
+- 设置面板与 A-B 面板通过 `dwd-popup-open` 事件互斥：打开一个会关闭另一个，避免两个浮层叠在一起。
+- 增强页二级设置不再调用 `window.__DY_ENHANCER__.openDialog()`：`openSubpage(title, builder)` 在面板内切换出带「‹ 返回」的子页（隐藏 tabs/body，显示 `.dwd-set-subpage`）；内容屏蔽、分辨率筛选、AI 喜好、定时切换、统计全部用自有 DOM 与 CSS 渲染。原作者的 `showKeywordDialog`/`showResolutionDialog`/`showAIPreferenceDialog`/`showSpeedDialog`/`showDefaultStatesDialog`/`showStatsDialog` 不应再从齿轮面板触发；旧 `openDialog` 仅保留兼容，不再使用。
+- 重复的「按钮与目录」入口已移除；增强页底部只保留自绘的「统计」。如果以后想恢复原作者的按钮/目录设置，先确认是否真的和现有主设置不重复。
+- 自绘子页数据：增强脚本暴露 `getSettings()`、`saveBlockKeywords(data)`、`saveTargetResolution(res)`、`saveSpeedMode(data)`、`saveAiPreference(data)`、`getStatsData()`。AI 喜好的自动判断仍 `[DISABLED]`，子页顶部必须保留提示：只保存配置，不启用自动判断/点赞，也不提供连接测试。统计子页只展示本地每日统计汇总（今日/本月/今年/全部 8 项），不恢复原作者的大盘弹窗。
 - 更新逻辑保留：检查 GitHub、发现新版本、跳过版本、立即更新；发布说明在 notes 区域。
 - Cookie 导出必须保留二次点击确认与 `ev.isTrusted` 校验，不能改成自动或单次点击。明文只写系统剪贴板，日志只记录结果/数量，不记录值。
+
+### 5.4.1 A-B 循环（22-ab-loop.user.js）
+
+- 独立基础脚本，文件名在 `00-*` 之后，`build_init_script` 会像其他脚本一样注入；不需要启用 10 号。功能由 `window.__DY_PREFS.abLoopEnabled` 控制（默认 true）：关闭时立即停止并清空循环、关闭面板、隐藏 AB 圆钮（`display:none`）；开启时恢复按钮。UI 是右下角 `AB` 圆钮 + 固定面板（`#dwd-ab-panel`），与现有按钮同一列。
+- 「设置 → 增强」页的 A-B 循环行由 `00-gm-shim.js` 直接渲染，**不受 10 号增强 `enhState` 可用性影响**；当 10 号未启用时，其他 8 行仍置灰，但 A-B 行可独立开关，页面提示也注明 A-B 可独立使用。行内「设置…」展开内联选项「设置好循环后自动跳到 A 点」，绑定 `abLoopAutoJump`。
+- 选活动视频：遍历 `video`，按可见面积 + 是否在 `feed-active-video` 容器 + 正在播放 + `readyState` 打分；优先当前播放且可见的视频。
+- 状态：`a`/`b` 使用 `null` 判断，**必须允许 A=0**；`MIN_GAP=0.12` 秒，B 必须晚于 A。设置 A 会清空旧 B；B 接近视频结尾时收敛到 `duration-0.02`；直播/无限时长（duration 非有限）不允许。
+- 时间显示/输入：不足 1 小时用 `MM:SS`，`duration >= 3600` 时切到 `HH:MM:SS`；A/B 两个 `<input class="dwd-ab-time-input">` 可点击输入数字，按秒位从右往左填充（`130` → `01:30`，`10203` → `01:02:03`），回车/失焦提交，Esc 取消，空值清除该点；超出 duration、B<=A+MIN_GAP 时恢复原值并提示。输入解析在 `parseDigits`/`formatDigits`，提交在 `applyTyped`；不要把 `0` 当假值。
+- 回跳：只在 active 时用 `requestAnimationFrame`；每帧若 `video.currentTime >= b - 0.004` 或 `ended` 时 `currentTime=a`（暂停时不算循环，播放/ended 才动）；`seeking` 时跳过避免重入。暂停后不再持续调度 rAF，通过捕获 `play` 事件重新启动；面板打开时也会持续刷新当前时间。
+- 自动跳转：`setB` 或直接输入使循环成立后，若 `settings.autoJump` 为真立即 `jumpToA(v)`；为假则不主动 seek，保持当前播放位置，等播到 B 时再按循环规则回 A。若设置从关切到开且循环已 active，立即跳 A。直播/无视频时不影响其他状态。
+- 按钮显隐：`22-ab-loop` 自己监听 document `mousemove`，区域 `clientX > innerWidth-110 && clientY > innerHeight-300`；`00-gm-shim.js` 的齿轮 `ZONE_B` 同步改为 300，因此悬停在 AB 区域时两者一起渐入，移出 1200ms 后一起淡出；A-B 面板打开时按钮保持可见，面板关闭且鼠标不在区域时重新计时淡出。禁用功能时按钮 `display:none`。
+- 视频切换：watch 发现 `activeVideo()` 或 `videoKey`（aweme id + currentSrc/src）变化时清空 A/B/active，防止旧片段带到新视频。清空/关闭面板不是停止 10 号增强，只有停止循环本身。
+- 面板互斥：打开设置会关 A-B 面板，打开 A-B 会关设置；点击外部/Esc 关闭面板但保留正在进行的循环，点「清除标记」才停止。关闭 A-B 功能开关会立即停止并清空循环。
+- 测试基线：必须覆盖 A=0、B<=A 的错误提示、播放中从约 B 回 A、暂停不跳、恢复播放后回跳、清除标记、切换视频清空，以及设置页增强开启/禁用两种状态；还要覆盖 A-B 开关即时隐藏/恢复按钮并清理循环、自动跳 A 开关开/关和持久化、按钮与齿轮同步渐入淡出。
+
+### 5.4.2 悬浮按钮列跟随原生视频切换（实验性，未完成；全文件共用）
+
+- `00-gm-shim.js` 顶部的 `installFloatLayout()` 定义 `window.__DWD_FLOAT_LAYOUT__`：查找可见的 `.xgplayer-playswitch`（缺失时回退 `video-switch-prev-arrow`/`video-switch-next-arrow` 的可见父组），优先读取原生元素的 `getComputedStyle().right + 1px`（36px 原生按钮与 34px 悬浮按钮中心对齐），没有 px 值时用 rect 中心兜底，并夹在视口内；无原生按钮时回退 `16px`。**禁止恢复 60ms rAF/定时轮询**：它会在原生 `#douyin-right-container { transition: padding-right .2s }` 动画期间反复强制布局、写入 CSS 变量，导致原生切换按钮和按钮列都卡顿。
+- 跟随动画必须由事件驱动：`MutationObserver` 只观察原生切换按钮、`#douyin-right-container`、`.parent-route-container` 的 `style/class`；`transitionrun/start/end/cancel` 监听 `#douyin-right-container` 与原生切换按钮；`ResizeObserver` 观察 `body` 与右容器作为兜底；另有 800ms 低频 watchdog 只做漏事件恢复（原生动画期间跳过）。只在目标变化时写 CSS 变量。
+- 动画参数从 `#douyin-right-container` 的 computed `transitionDuration` / `transitionTimingFunction` 读取（当前官方为 `0.2s ease`），仅在前后都能找到原生按钮且目标改变时把 `--dwd-float-duration` 设为该时长；首次对齐、无原生按钮、窗口 resize 使用 `0s` 直接吸附。按钮/面板 CSS 的 `transition` 必须包含 `right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease)`；实测模拟目标 16→372px 时按钮在约 200ms 内产生 59 个连续位置而非跳格，终点中心与原生一致。
+- **私信打开/关闭丝滑的关键**：官方抽屉动画实际是 `ASIDE` 的 `width` + 外层 `DIV` 的 `transform`（0.2s ease），不是右容器 padding；`onTransition` 必须接受 `ASIDE`/`aside` 后代，ResizeObserver 也要观察所有 `aside`。之前只监听右容器/切换按钮，导致只能等 800ms watchdog，表现就是“已经切完还留在原地”。实测修复后点击私信：首帧 api.right 已更新、按钮立刻起步，约 190ms 与视频宽度过渡同时到位。
+- **分享视频弹层（私信里打开的视频）与抖音原生窗口/网页全屏**：两者都由 `.modalPlayer` 承载，统一优先用 `findModalBar()` 检测可见的 `.modalPlayer`（>200×150 且裁切比≥0.25，选裁切率最高且最接近视口中心者），一旦命中就 `placement:'modal'`，**优先级高于 `.xgplayer-playswitch`**（底层 feed 的切换按钮可能仍 computed 可见，但已被弹层遮挡；`.filter-bg` 装饰副本也必须排除）。切换视频时 slide 从 y=±997 滑入滑出，`lastModalBar` 缓存保证：当前 slide 未稳定（top 偏离>12、裁切<0.85、无 modal 候选）时沿用上一套坐标，避免五个按钮掉回右下角或跟着 slide 上下漂移。`app.set` 里 AB 同时清状态停表。
+- **弹层按钮位置（空位方案，禁止改原生 margin）**：不再给 `.xg-right-grid` 加 margin；AB/齿轮/表情 `display:none`，只保留 32×32 透明无底圆的无边框全屏与下载（`dwd-placement-modal` 下 CSS `!important` 覆写）。`findModalBar()` 遍历 active modal 的 `.xg-left-grid` 可见子元素，取弹幕区最右缘 `contentRight`（实测 `.danmakuContainer` 右缘 835），原生 `.xg-right-grid` 左缘为 `rect.left`（实测 1315）；空位 `[contentRight+8, rect.left-8]` 宽 472px，两个 32px 按钮 + 8px 间距总宽 72px，右对齐紧贴原生右组：`start = gapEnd - 72`（gapEnd=rect.left-8），下载在 `start..start+32`、无边框全屏在 `start+40..start+72`，y=`vh-38`（958）对齐原生图标行。换算 `fsRight = vw-(fsLeft+32)`、`dlRight = vw-(dlLeft+32)`。若空位不足 80px 才回退到原生栏上方 40px（不挤占原生）。实测全宽弹层：下载 x1235..1267、无边框全屏 x1275..1307，两者右缘距原右组左缘 1315 为 8px；原生右组仍为 x1315.5..1691.3、margin-right 16px 未动。切换视频时需保持同一坐标，不能因为新 slide 的弹幕区短暂未挂载就按 `leftGrid.left` 重新右对齐（无可见左内容时沿用 lastModalBar）。
+- 防闪现：在捕获 `pointerdown` 时若目标在 `aside/[data-e2e="im-dialog"]` 内，先给 root 加 `dwd-opening-modal`（CSS 隐藏全部自有按钮并隐藏 emoji host），并立即 `scheduleSync()`；弹层被识别后同步逻辑自动移除该类并显示两个底栏按钮，最长 500ms 后兜底移除。
+- 弹层自动隐藏：`dwd-modal-ui-active` 由自有 **3s** 空闲计时器管理（`showModalUi`/`hideModalUi`）：进入 modal、`pointermove`（90ms 节流）、`pointerdown`、`keydown` 显示并重置计时，超时淡出；`dwd-modal-hover` 在指针悬停于两个按钮时保持可见。CSS 仅在 `html.dwd-placement-modal.dwd-modal-ui-active` 或 `.dwd-modal-hover` 下让 fs/dl `opacity:.9/1; pointer-events:auto`，否则 opacity0 且不可点；过渡显式覆写为与原生 `.xgplayer-controls` 一致的 `opacity .5s ease, visibility .5s ease`（原生实测 `transition: opacity 0.5s, visibility 0.5s`）。离开 modal 时清除计时与 hover 类。上下切换视频额外在 keydown 后 80/260ms 各重算一次；旧 slide 暂留 `.modalPlayer` 时 `players.length>0` 沿用 lastModalBar，只有 `.modalPlayer` 全部移除才退出 modal。
+- 下载子菜单适配：`modalBar.actionLeft` 取 active modal 内可见的 `video-player-digg`/`feed-comment-icon`/`video-player-collect`/`video-player-share`/`video-avatar` 最小 left（无可见时回退 `playerRect.right-77`）。弹层模式把 `--dwd-panel-dl-right` 设为 `vw-(actionLeft-12)`，使 250px 的「选择下载内容」面板停到原生互动列左侧 12px（实测原互动列 left 1147，面板 x882.9..1132.9，间距14px）；其内部设置面板继续用 `right:calc(var(--dwd-panel-dl-right)+266px)` 排在更左侧，不遮挡原生互动按钮。
+- 其他唤醒：捕获阶段 `play`/`pause`/`loadedmetadata` 与 `pointerdown`（40/180ms 两次）用于弹层打开、关闭后尽快重算；不要恢复持续 rAF。
+- **不要在任何按钮上写死 `right:16px/17px`**：齿轮、全屏、下载、表情（21 号 Shadow DOM 内 `.fab` 也继承 CSS 变量）、AB 都必须使用 `var(--dwd-float-right, 16px)`（32px 的齿轮/表情为 `calc(... + 1px)` 保持中心对齐）。
+- 面板通过 `api.panelRight` / `panelAbRight` / `panelDlRight` 自动放在按钮列左侧或右侧（有空间的一侧，优先左侧，10px 间距），CSS 使用 `var(--dwd-panel-right)`、`var(--dwd-panel-ab-right)`、`var(--dwd-panel-dl-right)`；下载二级设置用 `calc(var(--dwd-panel-dl-right, 16px) + 266px)`，别改回固定 `right:58px/16px/282px`。
+- 显隐热区也必须跟随：`00`、`22`、`21` 的 mousemove 用 `__DWD_FLOAT_LAYOUT__.isInZone(clientX, clientY)`（按钮列左右各外扩 60px、底部 300px），否则按钮移到原生切换按钮旁边后，鼠标靠近不会淡入。实测：私信浮层打开时原生中心约 1317，按钮列中心 1318；关闭浮层后原生移回 1673，按钮自动跟到 1674；模拟移到 823/623 时按钮同步到 824/624。
 
 ### 5.5 下载与增强脚本
 
 - 下载先解析当前作品上下文，来源优先级和冲突拒绝逻辑在 `16-save-video.js` 的 `resolveCurrent()`；不要以 DOM 残留或“最新视频”猜测。
 - Rust 端负责真正网络请求、文件名安全、类型支持、并发顺序、失败清理。第三方解析 API 会收到作品链接，这是明示的隐私边界。
 - 增强脚本由 `10-frequenk-enhancer.user.js` 提供控制接口 `window.__DY_ENHANCER__`（`available/getState/setToggle/setAutoClean/openDialog`）。齿轮面板只是控制它；不要复制一套开关状态绕过它。
-- 默认禁用列表在 `prefs.rs::DEFAULT_DISABLED_SCRIPTS`：10/17/18/21。用户启用全部后 `disabled_scripts` 是空数组。
+- 默认禁用列表在 `prefs.rs::DEFAULT_DISABLED_SCRIPTS`：10/17/21。用户启用全部后 `disabled_scripts` 是空数组。
 - `AI 喜好` 自动判断关闭，见 §3；恢复前不要改文档宣称已启用。
 
 ### 5.6 签名更新与发布
@@ -179,17 +221,21 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 $env:CARGO_TARGET_DIR = "$env:TEMP\dwd-target"   # 本机工作区 target 的 exe 曾出现 os error 5，可重定向
 cargo test --manifest-path src-launcher\Cargo.toml
 node --check app\userscripts\00-gm-shim.js
+node --check app\userscripts\22-ab-loop.user.js
 node --check app\userscripts\10-frequenk-enhancer.user.js
 node --check app\userscripts\16-save-video.js
 ```
 
-当前基线：34 个 Rust 测试通过（v2.3.1）。脚本没有传统单测，必须做真实页面验收。
+当前基线：35 个 Rust 测试通过（本地工作树）。脚本没有传统单测，必须做真实页面验收。
 
 ### 改动对应的最低实测
 
 | 改了 | 至少验证 |
 |---|---|
 | 设置 UI／脚本 | 真实 WebView 加载后逐页截图：常规/增强/更新/账号无溢出；开关、配置、保存、失败提示仍工作 |
+| 增强页状态 | 启用 10 号时 8 行可用；隔离配置禁用 10 号重启后仍显示 8 行，开关/配置/底部工具全部 disabled、置灰、`aria-disabled`，提示先启用并重启 |
+| A-B 循环 | A=0 可用；A/B 设置后播放到 B 自动回 A；暂停不跳、恢复播放继续循环；清除标记生效；切换视频/关闭面板符合预期 |
+| A-B 设置 | 增强页 A-B 行可独立于 10 号开关；关闭后按钮消失且循环清理；`abLoopAutoJump` 关闭时 set 后不主动跳、开启时立即跳 A；旧偏好缺字段默认 true |
 | 快捷键／全屏 | 右下角按钮点击进入/退出；默认 F11；自定义组合录制、保存、跨重启；旧默认被替换；恢复默认；普通窗口和最大化都还原 |
 | 标题栏／图标 | 正常模式左上角原图标仍可见、文字隐藏、任务栏原始图标可见；全屏无描边、覆盖任务栏；退出后深色原生标题栏回来 |
 | 偏好 | 旧 JSON 可读；新字段缺省不覆盖；显式空数组保留；保存一个字段不重置其他字段；损坏文件不覆盖 |

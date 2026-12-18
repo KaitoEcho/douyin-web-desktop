@@ -4844,6 +4844,161 @@
       enhancer.config.saveAutoCleanScreenSetting(!!enabled);
       return true;
     },
+    getSettings() {
+      const enhancer = getGearEnhancer();
+      if (!enhancer) return null;
+      try {
+        const config = enhancer.config;
+        const block = config.get("blockKeywords") || {};
+        const ai = config.get("aiPreference") || {};
+        const speed = config.get("speedMode") || {};
+        const scopes = {};
+        Object.keys(block.keywordScopes || {}).forEach((keyword) => {
+          scopes[keyword] = { ...config.normalizeKeywordScopes(block.keywordScopes[keyword]) };
+        });
+        return {
+          blockKeywords: {
+            keywords: Array.isArray(block.keywords) ? [...block.keywords] : [],
+            keywordScopes: scopes,
+            pressR: !!block.pressR,
+            blockName: block.blockName !== false,
+            blockDesc: block.blockDesc !== false,
+            blockTags: block.blockTags !== false,
+            blockAIGenerated: !!block.blockAIGenerated,
+            blockAIContained: !!block.blockAIContained,
+            blockShopping: !!block.blockShopping,
+            blockAIDeclared: !!block.blockAIDeclared,
+            blockPersonalOpinion: !!block.blockPersonalOpinion,
+            blockFictional: !!block.blockFictional
+          },
+          onlyResolution: {
+            resolution: config.get("onlyResolution")?.resolution || "4K",
+            options: ["4K", "2K", "1080P", "720P", "540P"]
+          },
+          speedMode: {
+            mode: speed.mode === "random" ? "random" : "fixed",
+            seconds: Number(speed.seconds) || 6,
+            minSeconds: Number(speed.minSeconds) || 5,
+            maxSeconds: Number(speed.maxSeconds) || 8
+          },
+          aiPreference: {
+            content: String(ai.content || ""),
+            autoLike: ai.autoLike !== false,
+            activeProviderId: ai.activeProviderId || "",
+            providers: JSON.parse(JSON.stringify(Array.isArray(ai.providers) ? ai.providers : []))
+          }
+        };
+      } catch (error) {
+        console.error("[DY_ENHANCER] getSettings failed", error);
+        return null;
+      }
+    },
+    saveBlockKeywords(data) {
+      const enhancer = getGearEnhancer();
+      if (!enhancer || !data || !Array.isArray(data.keywords)) return false;
+      try {
+        const config = enhancer.config;
+        config.saveKeywords(data.keywords.filter((keyword) => typeof keyword === "string"), data.keywordScopes || {});
+        config.saveBlockNameSetting(data.blockName !== false);
+        config.saveBlockDescSetting(data.blockDesc !== false);
+        config.saveBlockTagsSetting(data.blockTags !== false);
+        config.savePressRSetting(!!data.pressR);
+        config.saveBlockAIGeneratedSetting(!!data.blockAIGenerated);
+        config.saveBlockAIContainedSetting(!!data.blockAIContained);
+        config.saveBlockShoppingSetting(!!data.blockShopping);
+        config.saveBlockAIDeclaredSetting(!!data.blockAIDeclared);
+        config.saveBlockPersonalOpinionSetting(!!data.blockPersonalOpinion);
+        config.saveBlockFictionalSetting(!!data.blockFictional);
+        return true;
+      } catch (error) {
+        console.error("[DY_ENHANCER] saveBlockKeywords failed", error);
+        return false;
+      }
+    },
+    saveTargetResolution(resolution) {
+      const enhancer = getGearEnhancer();
+      if (!enhancer || !["4K", "2K", "1080P", "720P", "540P"].includes(resolution)) return false;
+      try {
+        enhancer.config.saveTargetResolution(resolution);
+        if (enhancer.strategies) enhancer.strategies.resolutionAttempted = false;
+        if (enhancer.uiManager && typeof enhancer.uiManager.updateResolutionText === "function") {
+          enhancer.uiManager.updateResolutionText();
+        }
+        return true;
+      } catch (error) {
+        console.error("[DY_ENHANCER] saveTargetResolution failed", error);
+        return false;
+      }
+    },
+    saveSpeedMode(data) {
+      const enhancer = getGearEnhancer();
+      if (!enhancer || !data) return false;
+      try {
+        const config = enhancer.config;
+        const clamp = (value, fallback) => {
+          const number = parseInt(value, 10);
+          return Number.isFinite(number) ? Math.min(3600, Math.max(1, number)) : fallback;
+        };
+        const mode = data.mode === "random" ? "random" : "fixed";
+        config.saveSpeedModeType(mode);
+        if (mode === "random") {
+          let min = clamp(data.minSeconds, 5);
+          let max = clamp(data.maxSeconds, 8);
+          if (min > max) [min, max] = [max, min];
+          config.saveSpeedModeRange(min, max);
+        } else {
+          config.saveSpeedSeconds(clamp(data.seconds, 6));
+        }
+        document.dispatchEvent(new CustomEvent("douyin-speed-mode-updated"));
+        return true;
+      } catch (error) {
+        console.error("[DY_ENHANCER] saveSpeedMode failed", error);
+        return false;
+      }
+    },
+    saveAiPreference(data) {
+      const enhancer = getGearEnhancer();
+      if (!enhancer || !data || !Array.isArray(data.providers)) return false;
+      try {
+        const content = String(data.content || "").trim();
+        if (!content) return false;
+        const providers = data.providers.map((provider) => ({
+          ...provider,
+          id: String(provider && provider.id || "").trim(),
+          name: String(provider && provider.name || "").trim(),
+          baseUrl: String(provider && provider.baseUrl || "").trim().replace(/\/+$/, ""),
+          model: String(provider && provider.model || "").trim(),
+          apiKey: String(provider && provider.apiKey || "")
+        }));
+        if (!providers.length) return false;
+        if (!providers.every((provider) => provider.id && provider.name && provider.model && /^https?:\/\//i.test(provider.baseUrl) && URL.canParse(provider.baseUrl))) return false;
+        if (!providers.some((provider) => provider.id === data.activeProviderId)) return false;
+        const config = enhancer.config;
+        config.saveAiProviders(providers, data.activeProviderId);
+        config.saveAiContent(content);
+        config.saveAutoLikeSetting(!!data.autoLike);
+        return true;
+      } catch (error) {
+        console.error("[DY_ENHANCER] saveAiPreference failed", error);
+        return false;
+      }
+    },
+    async getStatsData() {
+      const enhancer = getGearEnhancer();
+      if (!enhancer || !enhancer.statsTracker) return null;
+      try {
+        const tracker = enhancer.statsTracker;
+        await tracker.flush();
+        const records = await tracker.getStore().getAll();
+        return {
+          today: { ...tracker.getSnapshot() },
+          records: records.map((record) => ({ ...record }))
+        };
+      } catch (error) {
+        console.error("[DY_ENHANCER] getStatsData failed", error);
+        return null;
+      }
+    },
     openDialog(name) {
       const enhancer = getGearEnhancer();
       if (!enhancer) return false;

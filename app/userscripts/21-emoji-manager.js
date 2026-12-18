@@ -441,7 +441,7 @@
   var fabWinW = window.innerWidth;
   var fabWinH = window.innerHeight;
   var FAB_ZONE_R = 110;
-  var FAB_ZONE_B = 200;
+  var FAB_ZONE_B = 300;
   var currentDelete = null;
   var dialogConfirmAction = null;
   var searchTimer = 0;
@@ -483,18 +483,19 @@ button, input { font-family: inherit; }
 button { -webkit-tap-highlight-color: transparent; }
 
 .fab {
-  position: fixed; right: 17px; bottom: 54px; z-index: 2147483647;
+  position: fixed; right: calc(var(--dwd-float-right, 16px) + 1px); bottom: 54px; z-index: 2147483647;
   display: flex; align-items: center; justify-content: center;
   width: 32px; height: 32px; padding: 0;
   border: none; border-radius: 50%;
   background: rgba(20,20,20,.72); color: #fff;
   cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.35);
   opacity: 0; pointer-events: none;
-  transition: opacity .18s;
+  transition: opacity .18s, right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease);
   font-family: system-ui, sans-serif;
   touch-action: none; user-select: none; -webkit-user-select: none;
 }
 .fab.show { opacity: .9; pointer-events: auto; }
+:host-context(html.dwd-placement-modal) .fab, :host(.dwd-modal-hidden) .fab, :host(.dwd-opening-hidden) .fab { display: none !important; }
 .fab:hover { background: rgba(20,20,20,.88); }
 .fab:focus-visible { outline: 2px solid rgba(255,255,255,.35); outline-offset: 2px; }
 .fab .ico { width: 17px; height: 17px; display: inline-flex; align-items: center; justify-content: center; color: #fff; }
@@ -1171,7 +1172,10 @@ button { -webkit-tap-highlight-color: transparent; }
     var now = performance.now();
     if (now - fabLastMoveTs < 50) return;
     fabLastMoveTs = now;
-    var inside = e.clientX > fabWinW - FAB_ZONE_R && e.clientY > fabWinH - FAB_ZONE_B;
+    var layout = window.__DWD_FLOAT_LAYOUT__;
+    var inside = (layout && typeof layout.isInZone === 'function')
+      ? layout.isInZone(e.clientX, e.clientY)
+      : (e.clientX > fabWinW - FAB_ZONE_R && e.clientY > fabWinH - FAB_ZONE_B);
     if (inside !== fabLastInside) {
       fabLastInside = inside;
       showFabBtn(inside);

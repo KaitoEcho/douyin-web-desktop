@@ -301,9 +301,9 @@
   function buildSettings() {
     if (settings) return settings;
     settings = document.createElement('div');
-    settings.style.cssText = 'position:fixed;right:282px;bottom:196px;width:236px;padding:12px 14px;' +
+    settings.style.cssText = 'position:fixed;right:calc(var(--dwd-panel-dl-right, 16px) + 266px);bottom:196px;width:236px;padding:12px 14px;' +
       'background:rgba(24,24,27,.96);border-radius:14px;color:#f2f2f3;font:13px/1.5 system-ui;' +
-      'z-index:2147483647;box-shadow:0 10px 30px rgba(0,0,0,.55);display:none';
+      'z-index:2147483647;box-shadow:0 10px 30px rgba(0,0,0,.55);display:none;transition:right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease)';
     settings.addEventListener('click', function (e) { e.stopPropagation(); });
 
     var head = document.createElement('div');
@@ -408,9 +408,9 @@
   function buildPanel() {
     if (panel) return panel;
     panel = document.createElement('div');
-    panel.style.cssText = 'position:fixed;right:16px;bottom:196px;width:250px;padding:12px 14px;' +
+    panel.style.cssText = 'position:fixed;right:var(--dwd-panel-dl-right, 16px);bottom:196px;width:250px;padding:12px 14px;' +
       'background:rgba(18,18,20,.94);border-radius:14px;color:#f2f2f3;font:13px/1.5 system-ui;' +
-      'z-index:2147483647;box-shadow:0 10px 30px rgba(0,0,0,.5);display:none';
+      'z-index:2147483647;box-shadow:0 10px 30px rgba(0,0,0,.5);display:none;transition:right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease)';
     panel.addEventListener('click', function (e) { e.stopPropagation(); });
 
     var head = document.createElement('div');
@@ -527,9 +527,10 @@
     btn = document.createElement('div');
     btn.textContent = '\u2B07';
     btn.title = '保存当前作品（可选择内容）';
-    btn.style.cssText = 'position:fixed;right:16px;bottom:150px;width:34px;height:34px;line-height:32px;text-align:center;' +
+    btn.style.cssText = 'position:fixed;right:var(--dwd-float-right, 16px);bottom:150px;width:34px;height:34px;line-height:32px;text-align:center;' +
       'font-size:18px;color:#fff;background:rgba(30,30,30,.75);border-radius:50%;cursor:pointer;' +
-      'z-index:2147483646;user-select:none;font-family:system-ui;box-shadow:0 2px 10px rgba(0,0,0,.4)';
+      'z-index:2147483646;user-select:none;font-family:system-ui;box-shadow:0 2px 10px rgba(0,0,0,.4);' +
+      'transition:right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease),background-color .16s';
     btn.addEventListener('mouseenter', function () { btn.style.background = 'rgba(254,44,85,.9)'; });
     btn.addEventListener('mouseleave', function () { btn.style.background = 'rgba(30,30,30,.75)'; });
     btn.addEventListener('click', function (e) {

@@ -129,7 +129,6 @@ if ($disabledScripts.Count -eq 0) {
     $disabledScripts = @(
         '10-frequenk-enhancer.user.js',
         '17-glass-nav.js',
-        '18-hide-assistant.js',
         '21-emoji-manager.js'
     )
 }

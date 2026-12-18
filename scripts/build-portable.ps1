@@ -28,7 +28,7 @@ Copy-Item (Join-Path $Root 'LICENSE'),(Join-Path $Root 'LICENSES.md'),(Join-Path
 Copy-Item (Join-Path $Root 'licenses\GPL-3.0.txt') (Join-Path $PkgDir 'licenses\GPL-3.0.txt')
 
 @"
-Douyin Web Desktop v2.3.1 便携包
+Douyin Web Desktop v2.4.0 便携包
 ==============================
 1. 解压到任意目录（支持中文和空格路径）后，双击 DouyinLaunch.exe 即可使用。
 2. 登录态、下载偏好与日志默认保存在 %LOCALAPPDATA%\DouyinWebDesktop，升级程序不丢登录。
@@ -37,7 +37,7 @@ Douyin Web Desktop v2.3.1 便携包
    - F5：刷新当前页面
    - = ：开关自动跳过直播
    - F11：切换无边框全屏（可在右下角齿轮的「常规」设置中自定义；再按一次恢复原生窗口）
-5. 右下角：⬇ 按钮可下载当前作品六类资源；其上方是全屏切换按钮，其正下方的齿轮是脚本设置（鼠标靠近右下角才显现），包含启动脚本、增强功能开关、更新、账号 Cookie 导出；全屏按钮上方的笑脸是表情管理入口。
+5. 悬浮按钮：⬇ 按钮可下载当前作品六类资源；其上方是无边框全屏切换按钮；再上方的 AB 是 A-B 循环（默认开启）；齿轮是设置（鼠标靠近按钮列才显现），包含启动脚本、增强功能开关、更新、账号 Cookie 导出；齿轮下方的笑脸是表情管理入口。注意：悬浮按钮的窗口/弹层自适应目前是「实验性（未完成）」项目，可能随抖音页面更新发生变化，目标与现状见项目 README。
 6. 顶部搜索框左侧「表情管理」按钮（可按住拖动并记住位置）：读取全部收藏表情，支持右上角圆圈勾选、按住左键拖选、全选、指定与批量删除，删除后自动核对服务端结果；支持「下载选中」保存到本地（Ctrl+S 下载，单张另存为、多张选文件夹；格式可选自动 PNG/GIF、WebP 原图、PNG、JPG、GIF，默认自动：静图转 PNG、动图转 GIF），长按卡片约 0.32 秒可拖出到桌面或其他应用（按住已勾选卡片拖出全部选中，最多 50 张，按住 Alt 可立即进入拖拽准备）。
 7. 本程序为非官方第三方工具，与抖音、字节跳动及其关联公司无任何关联。使用前请阅读 DISCLAIMER.md；第三方许可证见 LICENSES.md 与 licenses/GPL-3.0.txt。
 "@ | Set-Content -Path (Join-Path $PkgDir '使用说明.txt') -Encoding UTF8
@@ -57,7 +57,7 @@ Write-Host '[4/4] Generating SHA256 manifest...'
 $ShaOut = Join-Path $Root 'releases\PACKAGE_SHA256.txt'
 New-Item -ItemType Directory -Force -Path (Split-Path $ShaOut) | Out-Null
 $Items = Get-ChildItem -Path $PkgDir -Recurse -File | Sort-Object FullName
-$Lines = @("# Douyin Web Desktop v2.3.1 Portable SHA256")
+$Lines = @("# Douyin Web Desktop v2.4.0 Portable SHA256")
 foreach ($it in $Items) {
   $h = (Get-FileHash $it.FullName -Algorithm SHA256).Hash.ToLower()
   $rel = $it.FullName.Substring($PkgDir.Length + 1).Replace('\', '/')
