@@ -1,7 +1,7 @@
 # 项目交接手册
 
 > 面向下一个维护这个仓库的人，或者下一个 AI。
-> 更新基准：**v2.6.2 / 2026-12-19**。行为以源码和实测为准，本文解释“为什么”。
+> 更新基准：**v2.6.3 / 2026-12-19**。行为以源码和实测为准，本文解释“为什么”。
 
 ## 1. 先用一分钟认识它
 
@@ -32,7 +32,7 @@ Douyin Web Desktop 是一个个人维护的 Windows 桌面壳：把 `www.douyin.
 
 ## 3. 当前版本与完成度
 
-当前正式发布版 **v2.6.2**：在 v2.6.0 的画中画（`23-pip.user.js`，`pipEnabled` 默认关闭；原生 PiP，详见 §5.4.3）和 PiP 小窗滚轮切换上一条／下一条视频（含主窗最小化时）基础上，修复更新器签名下载无重试导致的连接超时失败，以及失败后残留空 `.dwd-update` 目录导致无法重试的问题（见 §5.6）。v2.5.0 的宿主/后台防误暂停守卫、`__dyGetPrefs` 实时偏好刷新、下载默认项保存不重置新偏好保持；悬浮按钮窗口/弹层自适应仍为**实验性（未完成）**（见 README 同名章节）。
+当前正式发布版 **v2.6.3**：在 v2.6.2 的更新可靠性与 v2.6.0 的画中画（`23-pip.user.js`，`pipEnabled` 默认关闭；原生 PiP，详见 §5.4.3）基础上，新增启动时用户脚本缺失检查（缺 `app/userscripts` 可读 `.js` 时记录 `[userscripts] FAIL`、原生弹窗提示后退出，不再静默失效）；画中画切换期间由宿主固定原生窗口矩形，解决横竖屏切换忽大忽小、跳位；PiP 切换期间暂停 10 号增强脚本并独占跳过直播卡，避免双点冲突和落到直播后 PiP 消失；宿主吞掉已处理的 PiP 滚轮，避免连续滚动持续续期原生控件压暗遮罩；便携包改为 UTF-8 BOM 脚本 + 标准正斜杠 UTF-8 zip 条目，修复说明文件名乱码。原生 PiP 控件出现时的约 40% 压暗仍是 Chromium 自带行为，无受支持开关可关闭。悬浮按钮窗口/弹层自适应仍为**实验性（未完成）**（见 README 同名章节）。
 
 ### 用户已经能用的
 
@@ -108,6 +108,8 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 5. `apply_native_caption_colors` 设置 DWM 深色标题栏、标题文字同底色、原始图标保留。
 6. `setup_webview` 创建 WebView2 Environment → Controller，异步完成后注入脚本并 Navigate。
 7. `WM_SIZE` 把 WebView2 bounds 跟随客户区；全屏切样式也走同一路径。
+
+**脚本缺失保护**：写 `boot` 日志后同步执行 `probe_userscripts`，确认 `app/userscripts` 可读且至少读到一个可读、未被偏好禁用的 `.js`（`readable>0` 且 `enabled>0`）。成功写 `[userscripts] dir="..." readable=N enabled=M`；失败写 `[userscripts] FAIL 原因`，弹出原生 `MessageBoxW`（标题「抖音桌面版 · 缺少脚本文件」，说明查找路径与完整解压要求），用户确认后直接退出，不再创建窗口或静默注入空脚本集。仅解决“缺失被看见”；把脚本内置进 exe / 自解压仍属于后续方案。
 
 **可观测性**：v2.3.0 起，正常启动也会写 `[startup] +Nms ...` 到 `launcher.log`：
 
@@ -194,7 +196,13 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 - 宿主与后台暂停：`05-background-manager.js::pauseForBackground` 跳过 `video === document.pictureInPictureElement`，监听 `leavepictureinpicture` 在仍 hidden 时强制补暂停；Rust `AppState` 新增 `pip_active/minimized` Cell，`handle_web_message("pipState")` 记录状态，`WM_SIZE(SIZE_MINIMIZED)` 时若 `pip_active` 保持 `set_memory_target_low(NORMAL)` 并且暂停脚本跳过 PiP 视频；离开 PiP 且主窗仍最小化时补下 LOW 并暂停剩余视频。恢复/最大化时清 minimized 并恢复 NORMAL。**不要改成无条件暂停所有 video，否则最小化主窗会杀掉 PiP。** `NavigationStarting` 必须把 `pip_active` 复位 false；`23-pip.user.js` boot 也 `notifyHost(false)`，防止 F5/崩溃/导航后残留 true 导致最小化不降载。
 - 偏好：`prefs.rs` 新增 `pipEnabled`（默认 false，类型错误独立回退 false，KNOWN_PREF_KEYS 14 项；写入根键含 schemaVersion 共 15 项）。`main.rs` bridge 新增 `__dyGetPrefs` RPC；`00-gm-shim.js::refreshLivePrefs` 在文档加载后拉取宿主最新 Prefs 并广播 `dwd-prefs-refreshed`，23 号监听后 apply，解决 F5 回到启动快照的问题。`16-save-video.js` 订阅刷新事件更新本地/可见面板，打开面板与 `collectSettings` 都基于实时 `window.__DY_PREFS` 合并，保存下载默认项不会重置 `pipEnabled`/`abLoop*`，也不会被旧闭包快照覆盖；`22-ab-loop.user.js` 同样订阅 `dwd-prefs-refreshed`，F5 后异步刷新也能让 A-B 状态与宿主一致。
 - 实测基线（隔离数据目录、新构建 exe、WebView2 159，2026-12-18）：默认 `pipEnabled=false`、脚本已挂载但按钮 `display:none`；开关开启即时 `display:flex`；真实鼠标点击 `#dwd-pip-btn` → `document.pictureInPictureElement` 非空、`paused=false`、`currentTime` 推进、按钮 title 变「退出画中画」且 `is-active`；主窗最小化后 `document.visibilityState=hidden` 时 PiP 仍 active、time 从 34.43→37.61s 继续增长，宿主日志 `[pip] active=true`；退出 PiP 且仍最小化后全部 video paused、currentTime 不再增长、宿主 `[pip] active=false`；设置开关关闭即时退出并隐藏按钮，重新开启后 F5 仍保持启用；保存下载默认选项后 `pipEnabled/abLoopEnabled/abLoopAutoJump` 保持 true。未覆盖：不同视频源/DRM、浏览器自身 PiP 窗口 UI 在所有 DPI 的观感、开 10 号增强自动跳转时同时进入 PiP（需后续实测并可能加保护）。
-- **PiP 窗口内刷视频（v2.6.0）**：原生 video PiP 窗口属于 Chromium 浏览器进程 UI，页面收不到它的 wheel/pointer 事件，也不能在窗内注入自绘按钮（Document PiP 在 WebView2 159 实测不可用）。做法：① Rust 在 `main()` 创建主窗后调用 `install_pip_wheel_hook()` 安装进程级 `WH_MOUSE_LL`（`pip_mouse_hook`），始终安装、仅在 `PIP_MAIN_HWND != 0`（页面 `pipState=true`）时生效；钩子用 `FindWindowW("Chrome_WidgetWin_1","画中画")`（英文系统回退 `"Picture in picture"`）+ `GetWindowThreadProcessId` + Toolhelp32 进程祖先校验，只接受本应用 WebView2 进程树拥有的 PiP 窗口；再用 `GetWindowRect` 判断滚轮坐标是否落在窗内，650ms 节流后 `PostMessageW(main_hwnd, WM_APP_PIP_WHEEL, dir)`（`dir=1` 向上→prev，`usize::MAX` 向下→next）。`pipState` 消息用 `set_pip_wheel_active()` 开关；`NavigationStarting` 复位为 0。② `WM_APP_PIP_WHEEL` 先检查 `state.pip_active.get()`，再调用 `call_pip_cmd(wv, cmd)`：通过 `ICoreWebView2::CallDevToolsProtocolMethod("Runtime.evaluate", {"expression":"window.__DWD_PIP_CMD__&&window.__DWD_PIP_CMD__('<cmd>')","userGesture":true,"awaitPromise":true})` 执行。**必须带 `userGesture:true`**：普通 `ExecuteScript` 直接调用 `requestPictureInPicture()` 会抛 `NotAllowedError`（实测 `Must be handling a user gesture`）。**安全边界**：不提供 `pipSwitch` 等页面 web 消息触发 `userGesture` 的路径，不接管站点 MediaSession；`__DWD_PIP_CMD__` 用 `Object.defineProperty` 设为不可写不可配置，只接受固定 `next/prev`；仅真实滚轮命中本应用 PiP 窗口且 PiP 活跃时才由宿主授予激活。③ 页面 `23-pip.user.js::switchVideo(dir)`：`state.switching` 单飞 + `lastSwitchAt` 1.5s 冷却（滚轮惯性/重复消息直接忽略）；切换前先检查 `findSwitchArrow(dir)`，精选等无原生切换箭头的页面 toast「当前页面不支持切换视频」并保持当前 PiP 播放；有箭头才退出旧 PiP，点击 `.xgplayer-playswitch` 内 `[data-e2e="video-switch-next-arrow"]`/`prev-arrow`（排除 `.filter-bg`，失败回退合成 ArrowDown/ArrowUp），最多等 5s 轮询 `pickVideo(oldVideo, true)`——**严格模式只接受 `[data-e2e="feed-active-video"]` 新候选或当前可见弹层候选，不把离屏预加载/相邻视频当当前视频**；找到后解除 `disablepictureinpicture`、`await next.play()`、`await next.requestPictureInPicture()`，请求完成后再次校验 token/enabled，成功则 `notifyHost(true)`、renderButton；若 `next.paused` 再 `play()` 一次。`window.__DWD_PIP_CMD__('next'|'prev')` 暴露给宿主。④ 主窗最小化（页面 hidden）时抖音不排版：切换后新活跃视频可能仍停在 `top:991` 且全部 paused。`pickVideo` 在 `document.hidden` 时改用完整 rect 面积但严格模式仍只取 feed-active/弹层池，找到后 `play()` + 进入 PiP 可恢复播放；实测 hidden 下 `next` 成功，PiP 新视频 `paused=false`、currentTime 1.1→6.1s 持续增长。⑤ 切换中关闭开关/禁用：`applySettings(false)` 递增 token、清状态、退出 PiP 并总是 `notifyHost(false)`；`switchVideo` 在 `await requestPictureInPicture()` 后再次校验 token/enabled，失效立即退出并上报 false；`enterpictureinpicture` 在禁用时直接退出，不 notifyHost(true)。⑥ `05-background-manager.js` 的 `pauseForBackground` 与 `leavepictureinpicture` 在 `window.__DWD_PIP_SWITCHING__` 为真时跳过，避免切换瞬间把新视频暂停或触发宿主 `pipState=false`。⑦ 限制：原生 PiP 窗口 UI 在 WebView2 159 只显示 ±10s 与播放/暂停；每次切换会短暂关闭并重建 PiP 窗口（约数百毫秒），不是无缝换源；若目标视频直播/无可用视频/切换被站点拦截会显示 toast 并退出 PiP。实测基线：可见状态下在真实 PiP 窗口上滚轮向下，Rust 日志 `[pip] wheel cmd=next`，PiP 切到新 `currentSrc` 并继续播放；连续两次滚轮均成功切换并重新进入 PiP；隐藏状态下 CDP `userGesture` 的 `next` 切换成功且新 PiP 视频持续播放。
+- **PiP 窗口内刷视频（v2.6.0）**：原生 video PiP 窗口属于 Chromium 浏览器进程 UI，页面收不到它的 wheel/pointer 事件，也不能在窗内注入自绘按钮（Document PiP 在 WebView2 159 实测不可用）。做法：① Rust 在 `main()` 创建主窗后调用 `install_pip_wheel_hook()` 安装进程级 `WH_MOUSE_LL`（`pip_mouse_hook`），始终安装、仅在 `PIP_MAIN_HWND != 0`（页面 `pipState=true`）时生效；钩子用 `FindWindowW("Chrome_WidgetWin_1","画中画")`（英文系统回退 `"Picture in picture"`）+ `GetWindowThreadProcessId` + Toolhelp32 进程祖先校验，只接受本应用 WebView2 进程树拥有的 PiP 窗口；再用 `GetWindowRect` 判断滚轮坐标是否落在窗内，650ms 节流后 `PostMessageW(main_hwnd, WM_APP_PIP_WHEEL, dir)`（`dir=1` 向上→prev，`usize::MAX` 向下→next）。`pipState` 消息用 `set_pip_wheel_active()` 开关；`NavigationStarting` 复位为 0。② `WM_APP_PIP_WHEEL` 先检查 `state.pip_active.get()`，再调用 `call_pip_cmd(wv, cmd)`：通过 `ICoreWebView2::CallDevToolsProtocolMethod("Runtime.evaluate", {"expression":"window.__DWD_PIP_CMD__&&window.__DWD_PIP_CMD__('<cmd>')","userGesture":true,"awaitPromise":true})` 执行。**必须带 `userGesture:true`**：普通 `ExecuteScript` 直接调用 `requestPictureInPicture()` 会抛 `NotAllowedError`（实测 `Must be handling a user gesture`）。**安全边界**：不提供 `pipSwitch` 等页面 web 消息触发 `userGesture` 的路径，不接管站点 MediaSession；`__DWD_PIP_CMD__` 用 `Object.defineProperty` 设为不可写不可配置，只接受固定 `next/prev`；仅真实滚轮命中本应用 PiP 窗口且 PiP 活跃时才由宿主授予激活。③ 页面 `23-pip.user.js::switchVideo(dir)`：`state.switching` 单飞 + `lastSwitchAt` 1.5s 冷却（滚轮惯性/重复消息直接忽略）；切换前先检查 `findSwitchArrow(dir)`，精选等无原生切换箭头的页面 toast「当前页面不支持切换视频」并保持当前 PiP 播放；有箭头才退出旧 PiP，点击 `.xgplayer-playswitch` 内 `[data-e2e="video-switch-next-arrow"]`/`prev-arrow`（排除 `.filter-bg`，失败回退合成 ArrowDown/ArrowUp），最多等 6s 轮询 `pickVideo(oldVideo, true)`——**严格模式只接受 `[data-e2e="feed-active-video"]` 新候选或当前可见弹层候选，不把离屏预加载/相邻视频当当前视频**；找到后解除 `disablepictureinpicture`、`await next.play()`、`await next.requestPictureInPicture()`，请求完成后再次校验 token/enabled，成功则 `notifyHost(true)`、renderButton；若 `next.paused` 再 `play()` 一次。`window.__DWD_PIP_CMD__('next'|'prev')` 暴露给宿主。④ 主窗最小化（页面 hidden）时抖音不排版：切换后新活跃视频可能仍停在 `top:991` 且全部 paused。`pickVideo` 在 `document.hidden` 时改用完整 rect 面积但严格模式仍只取 feed-active/弹层池，找到后 `play()` + 进入 PiP 可恢复播放；实测 hidden 下 `next` 成功，PiP 新视频 `paused=false`、currentTime 1.1→6.1s 持续增长。⑤ 切换中关闭开关/禁用：`applySettings(false)` 递增 token、清状态、退出 PiP 并总是 `notifyHost(false)`；`switchVideo` 在 `await requestPictureInPicture()` 后再次校验 token/enabled，失效立即退出并上报 false；`enterpictureinpicture` 在禁用时直接退出，不 notifyHost(true)。⑥ `05-background-manager.js` 的 `pauseForBackground` 与 `leavepictureinpicture` 在 `window.__DWD_PIP_SWITCHING__` 为真时跳过，避免切换瞬间把新视频暂停或触发宿主 `pipState=false`。⑦ 限制：原生 PiP 窗口 UI 在 WebView2 159 只显示 ±10s 与播放/暂停；每次切换会短暂关闭并重建 PiP 窗口（约数百毫秒），不是无缝换源；若目标视频直播/无可用视频/切换被站点拦截会显示 toast 并退出 PiP（v2.6.3 起直播卡先由 PiP 脚本自动跳过，见下条）。实测基线：可见状态下在真实 PiP 窗口上滚轮向下，Rust 日志 `[pip] wheel cmd=next`，PiP 切到新 `currentSrc` 并继续播放；连续两次滚轮均成功切换并重新进入 PiP；隐藏状态下 CDP `userGesture` 的 `next` 切换成功且新 PiP 视频持续播放。
+- **画中画切换稳定性与直播协调（v2.6.3，2026-12-19）**：
+  - 根因实测：切条时抖音会暂停旧 video 并清空/复用预加载 video，浏览器随旧播放器离开 PiP；曾尝试保留旧 PiP、先对下一条预加载 video `requestPictureInPicture()` 再点原生下一条，目标 video 被站点 `emptied` 后 PiP 仍退出，因此保留“退出→原生切条→重新进入”。Chromium 每次收到新视频自然尺寸会按纵横比重算原生窗口；未固定前连续切换实测窗口从 `363x204@(1323,794)` 变为 `285x507@(1107,493)`、`921x518@(774,483)`，横竖屏混合时宽 285–921px、位置在 x1015–1305 / y493–783 间跳动。
+  - 修复：Rust `AppState` 新增 `pip_pin: Cell<Option<PipPin>>`。宿主收到滚轮时先只缓存候选矩形、不启用定时器；页面确认真正开始切条（通过启用/单飞/冷却/箭头检查）后发送 `{type:'pipPin',payload:true}`，`arm_pip_pin()` 优先读当前可见矩形、若确认消息晚于 `exitPictureInPicture()` 则回退候选矩形，并启动 25ms `WM_TIMER`（`until: Instant` 单调时钟，切换期间最长 8s 安全上限）；`enforce_pip_pin()` 发现 Chromium 改写矩形就用 `SetWindowPos(SWP_NOZORDER|SWP_NOACTIVATE)` 恢复。页面进入新 PiP 上报 `pipState=true` 后 `release_pip_pin()` 只再保留 1.2s 布局宽限期；`pipState=false` 或 `NavigationStarting` 立即 `stop_pip_pin()` 并写 `[pip] pin end`；被冷却/无箭头忽略的滚轮不会 arm，非切换期间用户可自由移动/缩放，下一次真正切换以新矩形为准。日志 `[pip] pin start rect=...` / `pin restore seen=[...] -> ... ok=true` / `pin end`。实测 10 次连续宿主滚轮命令覆盖 1048x720、1280x720、720x1280 等，Chromium 曾把窗口改成 `1986,743 426x758`（竖屏）与 `1985,1191 545x306`，宿主均恢复到 `1986,1191 543x306`；可见几何只在 362↔363px 间有 1px 瞬态，最终回到 `1324,794 362x204`；固定窗内竖屏视频正确左右留黑、不变形。
+  - 直播协调：`10-frequenk-enhancer.user.js` 的 `mainLoop()`、`handleLiveSkip()` 以及 `VideoController.startSkipCheck()` 的 500ms 重试回调在 `window.__DWD_PIP_SWITCHING__` 为真时直接返回，不仅停新任务，也暂停已排队的 `ArrowDown` 重试。`23-pip.user.js::visibleLiveCard()` 只认 `[data-e2e='feed-live']` 且文本含「进入直播间/直播中/LIVE」、窗口可见时要求实质可见面积≥75%、最小化时只接受停在信息流顶部（top -10..140）的当前卡，并在多个候选中取离顶部最近者；滑入/滑出中的相邻/残留卡不再误判。`switchVideo` 每次 `await wait(120)` 后先复核 token；首次切条时把 `lastLiveActionAt` 初始化为当前时间，最早 700ms 后才允许补点跳过直播（最多 3 次，每次延长等待窗口），主窗最小化时也能继续；超过仍失败才 toast「连续遇到直播，未找到可播放的视频」并退出。桥接 console 转发加入 `[DouyinPip]`，日志含 `switch start dir=...` / `live card detected, skip attempt=N` / `switch ok WxH liveSkips=N` / `switch fail ...`。实测（隔离实例、真实宿主 `WM_APP_PIP_WHEEL`）：切换中注入 650ms 的 `feed-live` 假卡，日志出现 `live card detected, skip attempt=1` → `switch ok ... liveSkips=1`，箭头点击记录恰好两次且 `switching=true`（无 10 号脚本抢点），最终 PiP 与 `feed-active-video` 同一 src 且继续播放；主窗最小化下宿主滚轮 `switch ok` 且 PiP 保持 `paused=false`。**未直接复现真实线上直播卡**：匿名推荐流连续抽样 85 条未遇到 `feed-live`，真实直播路径依赖站点 DOM 是否与 `feed-live`/「进入直播间」一致，后续拿到真实直播样本需复验。
+  - 原生控件压暗（问题 3）：本机 WebView2 159 截取原生 PiP 窗口静止帧与悬停帧，悬停出现 `douyin.com`/播放/进度/音量控件时整幅画面明显变暗、上下边最暗；Chromium `VideoOverlayWindowViews` 的 `controls_scrim_view_` 为全窗纯黑 alpha `0x66`（约 40%），另有上下各 160px 渐变（边缘 `0xCD`≈80% 到透明），与控件同步淡入淡出。核对 Chromium 源码：颜色/计时（硬编码 2500ms）无 Feature、命令行 switch、企业策略或网页 API 可改；鼠标移入/移动/键盘/触摸会显示控件，任何送到 PiP 的鼠标事件（含滚轮）都会重置隐藏计时，滚轮本身不会从隐藏态唤出控件。网页 CSS/`xgplayer` 类/脚本都无法关闭；不要再花时间找站点暗化选择器。缓解：`pip_mouse_hook` 只对可见、进程归属本应用且 `WindowFromPoint→GetAncestor(GA_ROOT)` 命中该 PiP 窗口的滚轮返回 `LRESULT(1)` 吞掉，不再 `CallNextHookEx`，防止连续滚动不断续期；鼠标进入/移动造成的首次控件显示与约 2.5 秒压暗仍属原生行为，停止操作后自动淡出。若要彻底自定义观感需自建非原生置顶窗口或实测 Document PiP（WebView2 159 先前实测不可用），当前未做。
+  - 验证：`cargo test` 36 项通过、`cargo build --release` 成功；修改的两个用户脚本 `node --check` 通过；运行期证据见上（均为隔离数据目录与临时复制包，不触碰已安装实例数据）。
 
 ### 5.5 下载与增强脚本
 
@@ -226,7 +234,8 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 | 全屏按钮重排 | 自定义窗口缩回后控件可能错位/被误点 | 最终只保留网页内按钮与原生快捷键；退出后布局经 CUA/CDP 实测 |
 | 全屏仍露边框 | popup 默认圆角、焦点强调色边线 | 全屏设 `DWMWCP_DONOTROUND` 和 `DWMWA_COLOR_NONE`，退出恢复默认再应用原生主题 |
 | 空 `disabled_scripts` | 全启用脚本后保存快捷键，重启变回默认禁用 | 空数组必须序列化；`prefs.rs` 已移除 `skip_serializing_if = "Vec::is_empty"` 并有测试 |
-| PowerShell 5.1 编码 | build-portable 生成的包内使用说明文件名乱码 | 计划后续修；不要覆盖已发布资产，后续版本换兼容写法并验 zip 内文件名 |
+| 仅拖出 exe / 压缩包内双击 | 抖音页面能正常加载，但右下角按钮全消失、所有脚本不生效 | 悬浮按钮和增强都来自外部 `app/userscripts`；缺目录时原先静默得到空脚本集。现在启动检查失败会写 `[userscripts] FAIL ...` 并弹窗，确认后退出；不要改回静默继续 |
+| PowerShell 5.1 编码 | build-portable 生成的包内使用说明文件名乱码 | v2.6.3 起脚本保存为 UTF-8 BOM，zip 用 `ZipArchive` 写正斜杠 UTF-8 条目；发版前必须检查 zip 内文件名与条目分隔符，禁止覆盖已发布资产 |
 | 第三方解析接口失效 | 下载失败/不识别 | 明确提示，允许在下载设置换接口；不要把失败伪装成成功 |
 | 返回整页重载 | 丢推荐流状态 | 已移除旧返回按钮；等有真正 SPA 路由或状态恢复再提供 |
 
@@ -243,7 +252,7 @@ node --check app\userscripts\10-frequenk-enhancer.user.js
 node --check app\userscripts\16-save-video.js
 ```
 
-当前基线：35 个 Rust 测试通过（本地工作树）。脚本没有传统单测，必须做真实页面验收。
+当前基线：36 个 Rust 测试通过（v2.6.3 本地工作树）。脚本没有传统单测，必须做真实页面验收。
 
 ### 改动对应的最低实测
 
@@ -256,6 +265,7 @@ node --check app\userscripts\16-save-video.js
 | 快捷键／全屏 | 右下角按钮点击进入/退出；默认 F11；自定义组合录制、保存、跨重启；旧默认被替换；恢复默认；普通窗口和最大化都还原 |
 | 标题栏／图标 | 正常模式左上角原图标仍可见、文字隐藏、任务栏原始图标可见；全屏无描边、覆盖任务栏；退出后深色原生标题栏回来 |
 | 偏好 | 旧 JSON 可读；新字段缺省不覆盖；显式空数组保留；保存一个字段不重置其他字段；损坏文件不覆盖 |
+| 启动脚本检查 | `cargo test` 覆盖缺失/空目录/不可读/仅非脚本/计数；真实 release exe：完整解压正常启动且日志 `readable/enabled` 正确、按钮挂载；仅 exe 或空脚本目录时弹窗文案正确、日志 `FAIL`、确认后进程退出且不创建窗口 |
 | 画中画 | 默认关闭；增强页独立开关即时显示/隐藏按钮；真实点击进入原生 PiP；主窗最小化后 PiP 视频 currentTime 仍增长；退出 PiP 且仍隐藏时暂停并降载；F5/重开保持 `pipEnabled`；保存下载默认项不重置 `pipEnabled`/`abLoop*` |
 | 更新 | 先预检，发版后旧客户端实际检查→立即更新→确认版本与进程；签名缺失/错误要能拒绝 |
 

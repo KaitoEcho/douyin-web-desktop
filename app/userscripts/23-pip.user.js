@@ -70,6 +70,14 @@
     } catch (e) {}
   }
 
+  function notifyPin(active) {
+    try {
+      if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+        window.chrome.webview.postMessage(JSON.stringify({ type: 'pipPin', payload: !!active }));
+      }
+    } catch (e) {}
+  }
+
   function showToast(text) {
     ensureToast();
     if (!ui.toast) return;
@@ -257,6 +265,35 @@
     return best;
   }
 
+  function visibleLiveCard() {
+    var cards = document.querySelectorAll("[data-e2e='feed-live']");
+    var hidden = !!(document.hidden || document.visibilityState === 'hidden');
+    var vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+    var vh = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+    var best = null, bestDistance = Infinity;
+    for (var i = 0; i < cards.length; i++) {
+      var el = cards[i];
+      var r = el.getBoundingClientRect();
+      if (r.width < 40 || r.height < 40) continue;
+      var text = String(el.innerText || el.textContent || '');
+      if (text.indexOf('进入直播间') < 0 && text.indexOf('直播中') < 0 && text.indexOf('LIVE') < 0) continue;
+      if (hidden) {
+        // 主窗最小化时站点停止排版：只接受停在信息流顶部的当前卡，忽略离屏预加载/残留卡。
+        if (r.top < -10 || r.top > 140) continue;
+      } else {
+        if (!(vw > 0 && vh > 0)) continue;
+        var visibleWidth = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+        var visibleHeight = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+        var referenceArea = Math.min(r.width * r.height, vw * vh);
+        // 与 10 号增强脚本的实质可见门槛一致：滑入/滑出的相邻直播卡不算当前卡。
+        if (visibleWidth * visibleHeight < referenceArea * 0.75) continue;
+      }
+      var distance = Math.abs(r.top);
+      if (distance < bestDistance) { bestDistance = distance; best = el; }
+    }
+    return best;
+  }
+
   function triggerNativeSwitch(dir) {
     var arrow = findSwitchArrow(dir);
     if (arrow) {
@@ -291,15 +328,35 @@
     window.__DWD_PIP_SWITCHING__ = true;
     var oldVideo = state.video || document.pictureInPictureElement;
     var oldSrc = oldVideo ? (oldVideo.currentSrc || oldVideo.src || '') : '';
+    console.log('[DouyinPip] switch start dir=' + dir);
+    // 只有真正通过冷却/箭头检查并开始切条后才通知宿主固定窗口矩形。
+    notifyPin(true);
     try {
       if (document.pictureInPictureElement) await document.exitPictureInPicture();
     } catch (e) {}
     if (token !== state.switchToken) return false;
     triggerNativeSwitch(dir);
-    var deadline = Date.now() + 5000;
+    var deadline = Date.now() + 6000;
     var next = null;
+    var liveSkips = 0;
+    // 从首次切条起算节流：即使直播卡还在滑入/滑出动画中，也至少等 700ms 再补点。
+    var lastLiveActionAt = Date.now();
     while (Date.now() < deadline && token === state.switchToken) {
       await wait(120);
+      if (token !== state.switchToken) return false;
+      // 直播预告卡没有可接管 PiP 的普通点播视频。PiP 切换期间由本脚本
+      // 单独负责跳过直播（10 号脚本看到 __DWD_PIP_SWITCHING__ 会暂停自动操作），
+      // 主窗最小化时也不会留下无人处理的直播卡。
+      if (visibleLiveCard()) {
+        if (liveSkips < 3 && Date.now() - lastLiveActionAt >= 700) {
+          liveSkips++;
+          lastLiveActionAt = Date.now();
+          console.log('[DouyinPip] live card detected, skip attempt=' + liveSkips);
+          triggerNativeSwitch(dir);
+          deadline = Math.max(deadline, Date.now() + 3500);
+        }
+        continue;
+      }
       var cand = pickVideo(oldVideo, true);
       if (cand && cand.isConnected && !cand.ended && cand.readyState >= 2) { next = cand; break; }
       if (oldVideo && oldVideo.isConnected && !oldVideo.ended && oldVideo.readyState >= 2
@@ -315,7 +372,8 @@
       state.video = null;
       notifyHost(false);
       renderButton();
-      showToast(dir > 0 ? '没有找到下一视频' : '没有找到上一视频');
+      console.log('[DouyinPip] switch fail no candidate liveSkips=' + liveSkips);
+      showToast(liveSkips > 0 ? '连续遇到直播，未找到可播放的视频' : (dir > 0 ? '没有找到下一视频' : '没有找到上一视频'));
       return false;
     }
     try {
@@ -339,6 +397,7 @@
       if (next.paused) { try { await next.play(); } catch (e5) {} }
       notifyHost(true);
       renderButton();
+      console.log('[DouyinPip] switch ok ' + next.videoWidth + 'x' + next.videoHeight + ' liveSkips=' + liveSkips);
       return true;
     } catch (err) {
       state.switching = false;
@@ -346,6 +405,7 @@
       state.video = null;
       notifyHost(false);
       renderButton();
+      console.log('[DouyinPip] switch fail ' + errorText(err));
       showToast('切换视频失败：' + errorText(err));
       return false;
     }

@@ -1430,6 +1430,8 @@
     }
     startSkipCheck(urlBefore) {
       this.skipCheckInterval = setInterval(() => {
+        // PiP 滚轮切换期间暂停已经排队的自动跳过重试，避免与 23 号脚本并发点击。
+        if (window.__DWD_PIP_SWITCHING__) return;
         if (this.skipAttemptCount >= 5) {
           this.notificationManager.showMessage("\u26A0\uFE0F \u8DF3\u8FC7\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u64CD\u4F5C");
           this.clearSkipCheck();
@@ -4139,6 +4141,7 @@
       this.liveSkip = { container: null, signature: "", attempts: 0, pending: false, actionAt: 0, stalled: false };
     }
     handleLiveSkip(container) {
+      if (window.__DWD_PIP_SWITCHING__) return;
       let state = this.liveSkip;
       const signature = this.liveSkipSignature(container);
       if (state.container !== container || state.signature !== signature) {
@@ -4182,6 +4185,7 @@
       }
     }
     mainLoop() {
+      if (window.__DWD_PIP_SWITCHING__) return;
       if (this.shouldSkipCurrentPage()) {
         return;
       }

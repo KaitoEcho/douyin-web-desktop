@@ -55,6 +55,9 @@ const WINDOW_TITLE: PCWSTR = w!("抖音（非官方）");
 const TARGET_URL: &str = "https://www.douyin.com/?recommend=1";
 const WM_APP_POST_JSON: u32 = WM_APP + 1;
 const WM_APP_PIP_WHEEL: u32 = WM_APP + 2;
+const PIP_PIN_TIMER_ID: usize = 0x4450;
+const PIP_PIN_MAX_HOLD_MS: u64 = 8000;
+const PIP_PIN_RELEASE_GRACE_MS: u64 = 1200;
 static TRACE_T0: OnceLock<Instant> = OnceLock::new();
 static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 static PIP_MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -101,34 +104,31 @@ fn process_is_descendant_of_self(pid: u32) -> bool {
 }
 
 unsafe extern "system" fn pip_mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let mut consumed = false;
     if code >= 0 && wparam.0 as u32 == WM_MOUSEWHEEL {
         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
         let delta = ((info.mouseData >> 16) as u16 as i16) as i32;
         let main_hwnd = PIP_MAIN_HWND.load(Ordering::Relaxed);
         if delta != 0 && main_hwnd != 0 {
-            let mut pip_rect = None;
-            for title in [w!("画中画"), w!("Picture in picture")] {
-                if let Ok(pip) = FindWindowW(w!("Chrome_WidgetWin_1"), title) {
-                    let mut pid = 0u32;
-                    unsafe { GetWindowThreadProcessId(pip, Some(&mut pid)) };
-                    // Only react to the PiP window owned by this app's own
-                    // WebView2 process tree, never another Chromium browser.
-                    if !process_is_descendant_of_self(pid) {
-                        continue;
-                    }
-                    let mut rect = RECT::default();
-                    if GetWindowRect(pip, &mut rect).is_ok() {
-                        pip_rect = Some(rect);
-                        break;
-                    }
-                }
-            }
-            if let Some(rect) = pip_rect {
+            // Only react to a visible PiP window owned by this app's own WebView2
+            // process tree, and only when it is really the window under the cursor.
+            if let Some(pip) = owned_visible_pip_window() {
+                let hit = unsafe { WindowFromPoint(info.pt) };
+                let mut rect = RECT::default();
+                if !hit.0.is_null()
+                    && unsafe { GetAncestor(hit, GA_ROOT) } == pip
+                    && GetWindowRect(pip, &mut rect).is_ok()
+                {
                 let inside = info.pt.x >= rect.left
                     && info.pt.x <= rect.right
                     && info.pt.y >= rect.top
                     && info.pt.y <= rect.bottom;
                 if inside {
+                    // Chromium's native PiP overlay resets its 2.5s controls auto-hide
+                    // timer on every wheel event. Swallow the wheel after handling it
+                    // here so continuous scrolling doesn't keep the controls scrim
+                    // (about 40% black over the whole PiP frame) alive.
+                    consumed = true;
                     let now = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .map(|d| d.as_millis() as u64)
@@ -145,8 +145,12 @@ unsafe extern "system" fn pip_mouse_hook(code: i32, wparam: WPARAM, lparam: LPAR
                         );
                     }
                 }
+                }
             }
         }
+    }
+    if consumed {
+        return LRESULT(1);
     }
     CallNextHookEx(None, code, wparam, lparam)
 }
@@ -181,6 +185,161 @@ fn set_pip_wheel_active(active: bool, hwnd: HWND) {
     } else {
         PIP_MAIN_HWND.store(0, Ordering::Relaxed);
     }
+}
+
+#[derive(Clone, Copy)]
+struct PipPin {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    until: Instant,
+}
+
+fn owned_visible_pip_window() -> Option<HWND> {
+    for title in [w!("画中画"), w!("Picture in picture")] {
+        let mut after: Option<HWND> = None;
+        while let Ok(pip) =
+            unsafe { FindWindowExW(None, after, w!("Chrome_WidgetWin_1"), title) }
+        {
+            after = Some(pip);
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(pip, Some(&mut pid)) };
+            if process_is_descendant_of_self(pid) && unsafe { IsWindowVisible(pip).as_bool() } {
+                return Some(pip);
+            }
+        }
+    }
+    None
+}
+
+fn stop_pip_pin(state: &AppState) {
+    if state.pip_pin.get().is_some() {
+        state.pip_pin.set(None);
+        state.pip_candidate.set(None);
+        unsafe {
+            let _ = KillTimer(Some(state.hwnd), PIP_PIN_TIMER_ID);
+        }
+        prefs::log_line(&state.data_dir, "[pip] pin end");
+    }
+}
+
+/// 宿主收到滚轮命令、页面尚未确认是否真正切条前，只记住此刻的窗口矩形，不启动定时器。
+fn remember_pip_candidate(state: &AppState) {
+    if state.pip_pin.get().is_some() {
+        return;
+    }
+    let Some(pip) = owned_visible_pip_window() else {
+        return;
+    };
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(pip, &mut rect) }.is_err() {
+        return;
+    }
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    if w > 0 && h > 0 {
+        state.pip_candidate.set(Some((rect.left, rect.top, w, h)));
+    }
+}
+
+/// 页面确认真正开始切条后，记住当前 PiP 窗口矩形，抵消 Chromium 按新视频自然尺寸重算窗口大小/位置。
+fn arm_pip_pin(state: &AppState) {
+    let deadline = Instant::now() + Duration::from_millis(PIP_PIN_MAX_HOLD_MS);
+    if let Some(mut pin) = state.pip_pin.get() {
+        pin.until = deadline;
+        state.pip_pin.set(Some(pin));
+        return;
+    }
+    // 页面确认消息可能晚于它同步调用 exitPictureInPicture()：优先用宿主在滚轮时刻
+    // 捕获的候选矩形；若窗口仍可见则读取实时矩形（用户可能刚手动移动/缩放过）。
+    let mut live_rect = None;
+    if let Some(pip) = owned_visible_pip_window() {
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(pip, &mut rect) }.is_ok() {
+            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+            if w > 0 && h > 0 {
+                live_rect = Some((rect.left, rect.top, w, h));
+            }
+        }
+    }
+    let Some((x, y, w, h)) = live_rect.or(state.pip_candidate.get()) else {
+        return;
+    };
+    let pin = PipPin {
+        x,
+        y,
+        w,
+        h,
+        until: deadline,
+    };
+    state.pip_pin.set(Some(pin));
+    state.pip_candidate.set(None);
+    let timer = unsafe { SetTimer(Some(state.hwnd), PIP_PIN_TIMER_ID, 25, None) };
+    if timer == 0 {
+        state.pip_pin.set(None);
+        return;
+    }
+    prefs::log_line(
+        &state.data_dir,
+        &format!("[pip] pin start rect={},{} {}x{}", pin.x, pin.y, pin.w, pin.h),
+    );
+}
+
+/// 新 PiP 已进入后只再保留短暂宽限期，等 Chromium 完成最后一次自然尺寸布局后释放窗口。
+fn release_pip_pin(state: &AppState) {
+    if let Some(mut pin) = state.pip_pin.get() {
+        let grace = Instant::now() + Duration::from_millis(PIP_PIN_RELEASE_GRACE_MS);
+        if pin.until > grace {
+            pin.until = grace;
+        }
+        state.pip_pin.set(Some(pin));
+    }
+}
+
+fn enforce_pip_pin(state: &AppState) {
+    let Some(pin) = state.pip_pin.get() else {
+        return;
+    };
+    if Instant::now() >= pin.until {
+        stop_pip_pin(state);
+        return;
+    }
+    let Some(pip) = owned_visible_pip_window() else {
+        return;
+    };
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(pip, &mut rect) }.is_err() {
+        return;
+    }
+    if rect.left == pin.x && rect.top == pin.y && rect.right - rect.left == pin.w && rect.bottom - rect.top == pin.h {
+        return;
+    }
+    let seen = format!(
+        "{},{} {}x{}",
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top
+    );
+    let ok = unsafe {
+        SetWindowPos(
+            pip,
+            None,
+            pin.x,
+            pin.y,
+            pin.w,
+            pin.h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .is_ok();
+    prefs::log_line(
+        &state.data_dir,
+        &format!(
+            "[pip] pin restore seen=[{}] -> {},{} {}x{} ok={ok}",
+            seen, pin.x, pin.y, pin.w, pin.h
+        ),
+    );
 }
 
 fn call_pip_cmd(wv: &ICoreWebView2, cmd: &str) {
@@ -231,6 +390,76 @@ fn startup_log(data_dir: &Path, label: &str) {
     prefs::log_line(data_dir, &format!("[startup] +{}ms {label}", t0.elapsed().as_millis()));
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct UserscriptsProbe {
+    readable: usize,
+    enabled: usize,
+}
+
+/// 启动前确认 exe 旁的 app/userscripts 存在且至少能读到一个 .js，避免静默注入空脚本集。
+fn probe_userscripts(
+    app_dir: &Path,
+    prefs: &prefs::Prefs,
+) -> std::result::Result<UserscriptsProbe, String> {
+    let dir = app_dir.join("userscripts");
+    let entries = fs::read_dir(&dir).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("找不到脚本目录：{}", dir.display())
+        } else {
+            format!("无法读取脚本目录：{}（{e}）", dir.display())
+        }
+    })?;
+    let mut readable = 0usize;
+    let mut enabled = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("js") {
+            continue;
+        }
+        if fs::read_to_string(&path).is_err() {
+            continue;
+        }
+        readable += 1;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !prefs
+            .disabled_scripts
+            .iter()
+            .any(|d| d.as_str() == name.as_ref())
+        {
+            enabled += 1;
+        }
+    }
+    if readable == 0 {
+        return Err(format!("脚本目录中没有可读的 .js 文件：{}", dir.display()));
+    }
+    if enabled == 0 {
+        return Err(format!(
+            "脚本目录中的 .js 全部被偏好设置禁用：{}",
+            dir.display()
+        ));
+    }
+    Ok(UserscriptsProbe { readable, enabled })
+}
+
+fn show_userscripts_missing_dialog(data_dir: &Path, reason: &str) {
+    let log_path = data_dir.join("launcher.log");
+    let text = format!(
+        "未找到程序运行所需的用户脚本，右下角功能按钮和增强脚本无法加载。\r\n\r\n{reason}\r\n\r\n请将下载的 ZIP 压缩包完整解压到同一个文件夹后再运行，确保 DouyinLaunch.exe 旁边有 app 文件夹（其中包含 userscripts 子文件夹和 .js 脚本）。\r\n\r\n不要直接在压缩包里双击 DouyinLaunch.exe，也不要只把 exe 单独拖出来运行。\r\n\r\n点击“确定”后程序将退出。\r\n日志：{}",
+        log_path.display()
+    );
+    let text_h = HSTRING::from(text);
+    let caption_h = HSTRING::from("抖音桌面版 · 缺少脚本文件");
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            &text_h,
+            &caption_h,
+            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+        );
+    }
+}
+
 struct AppState {
     hwnd: HWND,
     data_dir: PathBuf,
@@ -240,6 +469,8 @@ struct AppState {
     webview: RefCell<Option<ICoreWebView2>>,
     fullscreen_backup: RefCell<Option<FullscreenBackup>>,
     pip_active: Cell<bool>,
+    pip_pin: Cell<Option<PipPin>>,
+    pip_candidate: Cell<Option<(i32, i32, i32, i32)>>,
     minimized: Cell<bool>,
 }
 
@@ -851,7 +1082,7 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
   };
   console.log = function() {
     var first = arguments[0];
-    if (typeof first === 'string' && (first.indexOf('[DouyinSave]') === 0 || first.indexOf('[inject') === 0 || first.indexOf('[gm-shim]') === 0)) {
+    if (typeof first === 'string' && (first.indexOf('[DouyinSave]') === 0 || first.indexOf('[DouyinPip]') === 0 || first.indexOf('[inject') === 0 || first.indexOf('[gm-shim]') === 0)) {
       sendLog('console: ' + (arguments.length === 1 ? first : [].slice.call(arguments).join(' ')));
     }
     return origLog.apply(console, arguments);
@@ -987,10 +1218,24 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
                 prefs::log_line(&state.data_dir, s);
             }
         }
+        "pipPin" => {
+            // Page confirms an actual switch has started (cooldown/arrow checks passed).
+            // pipState(true) afterwards releases the pin after a short layout grace period.
+            if msg.get("payload").and_then(|v| v.as_bool()).unwrap_or(false) {
+                arm_pip_pin(state);
+            } else {
+                release_pip_pin(state);
+            }
+        }
         "pipState" => {
             let active = msg.get("payload").and_then(|v| v.as_bool()).unwrap_or(false);
             state.pip_active.set(active);
             set_pip_wheel_active(active, state.hwnd);
+            if active {
+                release_pip_pin(state);
+            } else {
+                stop_pip_pin(state);
+            }
             if let Some(wv) = state.webview.borrow().as_ref() {
                 if active {
                     set_memory_target_low(wv, false);
@@ -1430,6 +1675,7 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                       let h_ns = NavigationStartingEventHandler::create(Box::new(move |_, _| {
                           state_nav.pip_active.set(false);
                           set_pip_wheel_active(false, state_nav.hwnd);
+                          stop_pip_pin(&state_nav);
                           startup_log(&d1, "event NavigationStarting");
                           Ok(())
                       }));
@@ -1613,12 +1859,20 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_TIMER => {
+            if !ptr.is_null() && wparam.0 == PIP_PIN_TIMER_ID {
+                let state = unsafe { &*ptr };
+                enforce_pip_pin(state);
+            }
+            LRESULT(0)
+        }
         WM_APP_PIP_WHEEL => {
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
                 if state.pip_active.get() {
                 if let Some(wv) = state.webview.borrow().as_ref() {
                     let cmd = if wparam.0 as isize > 0 { "prev" } else { "next" };
+                    remember_pip_candidate(state);
                     call_pip_cmd(wv, cmd);
                     prefs::log_line(&state.data_dir, &format!("[pip] wheel cmd={cmd}"));
                 }
@@ -1716,6 +1970,22 @@ fn main() {
         &format!("boot v{} (WebView2 + verbatim userscripts)", env!("CARGO_PKG_VERSION")),
     );
     trace(&data_dir, "main start: dirs+prefs ready");
+    match probe_userscripts(&app_dir, &initial_prefs) {
+        Ok(probe) => prefs::log_line(
+            &data_dir,
+            &format!(
+                "[userscripts] dir=\"{}\" readable={} enabled={}",
+                app_dir.join("userscripts").display(),
+                probe.readable,
+                probe.enabled
+            ),
+        ),
+        Err(reason) => {
+            prefs::log_line(&data_dir, &format!("[userscripts] FAIL {reason}"));
+            show_userscripts_missing_dialog(&data_dir, &reason);
+            return;
+        }
+    }
 
     // Build the document-start bundle off the UI thread while WebView2 boots.
     let init_script_handle = {
@@ -1777,6 +2047,8 @@ fn main() {
             webview: RefCell::new(None),
             fullscreen_backup: RefCell::new(None),
             pip_active: Cell::new(false),
+            pip_pin: Cell::new(None),
+            pip_candidate: Cell::new(None),
             minimized: Cell::new(false),
         });
         let raw_state = Box::into_raw(Box::new(state.clone()));
@@ -1870,5 +2142,43 @@ mod tests {
         assert_eq!(v["sameSite"], "no_restriction");
         assert_eq!(same_site_label(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT), "strict");
         assert_eq!(same_site_label(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX), "lax");
+    }
+
+    #[test]
+    fn userscript_probe_requires_readable_js_and_counts_enabled() {
+        let root = std::env::temp_dir().join(format!(
+            "dwd-userscript-probe-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let app_dir = root.join("app");
+        let scripts_dir = app_dir.join("userscripts");
+        let mut prefs = prefs::Prefs::default();
+
+        assert!(probe_userscripts(&app_dir, &prefs).is_err());
+        fs::create_dir_all(&scripts_dir).unwrap();
+        assert!(probe_userscripts(&app_dir, &prefs).is_err());
+        fs::write(scripts_dir.join("notes.txt"), "not a script").unwrap();
+        fs::write(scripts_dir.join("broken.js"), [0xffu8, 0xfe]).unwrap();
+        assert!(probe_userscripts(&app_dir, &prefs).is_err());
+
+        fs::write(scripts_dir.join("00-core.js"), "console.log('core');").unwrap();
+        fs::write(scripts_dir.join("99-optional.js"), "console.log('optional');").unwrap();
+        assert_eq!(
+            probe_userscripts(&app_dir, &prefs).unwrap(),
+            UserscriptsProbe { readable: 2, enabled: 2 }
+        );
+
+        prefs.disabled_scripts.push("99-optional.js".to_string());
+        assert_eq!(
+            probe_userscripts(&app_dir, &prefs).unwrap(),
+            UserscriptsProbe { readable: 2, enabled: 1 }
+        );
+        prefs.disabled_scripts.push("00-core.js".to_string());
+        assert!(probe_userscripts(&app_dir, &prefs).is_err());
+        let _ = fs::remove_dir_all(&root);
     }
 }
