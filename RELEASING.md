@@ -58,6 +58,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -NotesFi
 
 - 若 `git push` 失败：脚本在创建 Release 前终止；修复网络/认证后重新执行 `-Publish`。**禁止**用 `gh release create --target main` 绕过，否则 tag 会指向旧 commit，发布包与源码不一致。
 - 发布后必须确认：Release 资产两项齐全、`.sig` 能验证 zip、latest 为 `vX`，并用上一版已安装客户端实际点一次“检查更新 → 立即更新”（不能只测构建）。
+- **每条 Release 说明开头必须包含“旧版用户手动更新提示”**：`scripts/release.ps1` 会自动把 `$ManualUpdateNotice` 加到 `--notes-file` 正文最前面（不得删除或重复）；提示内容说明 v2.6.1 及更早版本遇到 `.dwd-update` 残留时如何手动处理。修改脚本时必须保留 UTF-8 BOM，避免 Windows PowerShell 5.1 中文乱码。
 - 仅构建：`scripts/build-portable.ps1` 在未设置 `DWD_SIGNING_KEY` 时会跳过签名并打印警告；这不是可发布的产物，必须通过 `release.ps1` 或另行验签。
 
 ## 相关脚本

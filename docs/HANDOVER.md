@@ -211,6 +211,7 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 - 更新流程：查询 latest → 下载/复用缓存 → 校验大小/SHA256 → 验签 → 解压到 `.dwd-update/stage` → helper 等旧进程退出 → 备份并替换（exe 最后）→ 新程序启动并创建 WebView2 后确认；失败走回滚。
 - 下载重试（v2.6.1）：`download_with_retry_opts(url, expected_size, timeout_secs, attempts, base_delay_ms)` 统一重试；更新包 `download_with_retry` 为 3 次、120 秒超时、600ms 起指数退避；`.sig` 用 `download_signature` 4 次、30 秒超时、800ms 起指数退避。此前 `.sig` 只尝试一次 20 秒，网络连接超时会直接报“下载更新签名失败”。重试只处理下载阶段，SHA256 与 Ed25519 验签保持不变，校验失败仍取消更新。后台预取与 `prepare_update` 都走相同函数。
 - 失败残留清理（v2.6.2）：下载/校验阶段失败后 `prepare_update` 会 `cleanup_dir(&dir)`，但 Windows 下偶尔留下空 `.dwd-update`；旧逻辑看到目录存在就报“检测到未完成的更新，请重启程序后再试”，导致重试永远失败。现在若 `.dwd-update` 存在但 `state.json` 不存在，自动清理后继续；存在 `state.json` 的未完成事务仍按恢复流程处理，不误删 backup/stage。`recover_on_startup` 对无状态文件的残留目录也清理。
+- 旧版用户引导：v2.6.1 及更早的旧二进制无法通过服务端改写其本地错误提示，但旧客户端检查更新时会显示 GitHub latest Release 正文。`scripts/release.ps1` 现在强制在每条 Release 说明最前面加入 `$ManualUpdateNotice`（旧版残留 `.dwd-update` 的手动处理步骤），README 同步有排查条目；v2.6.2 Release 正文已补该提示。维护时不要删除此段；脚本必须保持 UTF-8 BOM。
 - **正式发布唯一入口**：提交全部源码并保证除 manifest 外干净 → `scripts\release.ps1 -Publish -NotesFile ...`。它会构建、签名、验签、只提交 `releases/PACKAGE_SHA256.txt`（`release: vX.Y.Z`）、push main、建 tag/Release（zip+sig）、回读校验 latest。
 - 禁止手工 `gh release create/upload`、禁止覆盖已发布版本、禁止换私钥或把私钥写进仓库/日志/对话。
 - 版本必须同步在 `VERSION`、`src-launcher/Cargo.toml`、`src-launcher/Cargo.lock`、`scripts/build-portable.ps1`；README/CHANGELOG 更新当前版本。发布后要用上一版已安装客户端真实点“检查更新→立即更新”，并核对新 exe 版本与运行状态。

@@ -30,6 +30,9 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $RepoName = 'KaitoEcho/douyin-web-desktop'
 $ZipName = 'Douyin-Web-Desktop-Portable.zip'
 $SigName = 'Douyin-Web-Desktop-Portable.zip.sig'
+$ManualUpdateNotice = @'
+【旧版用户手动更新提示】如果你在 v2.6.1 或更早版本看到“检测到未完成的更新，请重启程序后再试”：请完全退出客户端，删除安装目录里的 .dwd-update 文件夹（不要删 data），重新打开后点“立即更新”；也可以到 GitHub Releases 手动下载最新便携包覆盖程序文件。
+'@
 
 function Fail([string]$Message) {
     Write-Host "[release] ERROR: $Message" -ForegroundColor Red
@@ -278,6 +281,9 @@ try {
         $body = (Get-Content -LiteralPath $notesFull -Raw -Encoding UTF8).TrimEnd()
     } else {
         $body = "Douyin Web Desktop v$version 正式版。"
+    }
+    if (-not $body.StartsWith($ManualUpdateNotice)) {
+        $body = $ManualUpdateNotice + "`n`n" + $body
     }
     $downloadBlock = "`n`n## 下载与校验`n`n" +
         "- 便携包：``$ZipName``（$zipSize 字节）`n" +
