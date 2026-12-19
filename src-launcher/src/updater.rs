@@ -649,7 +649,14 @@ pub fn prepare_update(data_dir: &Path) -> Result<Value, String> {
     }
     let dir = txn_dir(&target_dir);
     if dir.exists() {
-        return Err("检测到未完成的更新，请重启程序后再试".into());
+        // 下载阶段失败可能留下空的 .dwd-update（没有事务状态文件），
+        // 这不代表已开始替换文件，清理后允许直接重试，无需重启。
+        if !state_path(&target_dir).exists() {
+            cleanup_dir(&dir);
+        }
+        if dir.exists() {
+            return Err("检测到未完成的更新，请重启程序后再试".into());
+        }
     }
     let _ = fs::remove_file(data_dir.join("update-error.txt"));
     fs::create_dir_all(&dir).map_err(|e| format!("安装目录不可写，无法自动更新：{e}"))?;
@@ -897,6 +904,9 @@ pub fn recover_on_startup(target: &Path, data_dir: &Path) -> Recovery {
         Some(t) => t,
         None => {
             prefs::log_line(data_dir, "[update] 更新状态文件损坏，已忽略");
+            if !state_path(target).exists() {
+                cleanup_dir(&dir);
+            }
             return Recovery::Continue;
         }
     };
