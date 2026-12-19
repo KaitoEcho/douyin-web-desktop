@@ -187,13 +187,68 @@ fn set_pip_wheel_active(active: bool, hwnd: HWND) {
     }
 }
 
-#[derive(Clone, Copy)]
-struct PipPin {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PipRect {
     x: i32,
     y: i32,
     w: i32,
     h: i32,
+}
+
+impl PipRect {
+    fn from_window(pip: HWND) -> Option<Self> {
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(pip, &mut rect) }.is_err() {
+            return None;
+        }
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        (w > 0 && h > 0).then_some(Self {
+            x: rect.left,
+            y: rect.top,
+            w,
+            h,
+        })
+    }
+
+    fn right(self) -> i32 {
+        self.x + self.w
+    }
+
+    fn bottom(self) -> i32 {
+        self.y + self.h
+    }
+
+    fn has_aspect(self, num: i32, den: i32) -> bool {
+        self.h > 0 && (self.w as f64 / self.h as f64 - num as f64 / den as f64).abs() <= 0.01
+    }
+
+    /// 把 Chromium 原生给出的竖屏矩形拟合到 9:16，右下角锚定。
+    /// 不缩小原生宽高：Chromium 会把窄于其最小宽度的窗口重新夹回（实测 150% DPI 下
+    /// 最小宽 426 物理像素），缩窄会与宿主 pin 每 25ms 互相覆盖。非 9:16 时保持
+    /// 原生宽度、把高度增加到 round(宽×16/9)；原生高度已经够高时保持高度、按 9:16 取宽。
+    fn fit_portrait_9_16(self) -> Self {
+        if self.has_aspect(9, 16) {
+            self
+        } else {
+            let long = self.h.max(((self.w as f64) * 16.0 / 9.0).round() as i32);
+            let w = (((long as f64) * 9.0 / 16.0).round() as i32).max(self.w);
+            Self {
+                x: self.right() - w,
+                y: self.bottom() - long,
+                w,
+                h: long,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PipPin {
+    rect: PipRect,
     until: Instant,
+    /// 方向刚切换、该方向还没有记住的布局：先不覆盖，等 Chromium 给出原生新方向矩形。
+    adopt_native: bool,
+    pending_seen: Option<PipRect>,
 }
 
 fn owned_visible_pip_window() -> Option<HWND> {
@@ -224,21 +279,54 @@ fn stop_pip_pin(state: &AppState) {
     }
 }
 
+fn remember_pip_layout(state: &AppState, portrait: bool, rect: PipRect) {
+    if portrait {
+        state.pip_layout_portrait.set(Some(rect));
+    } else {
+        state.pip_layout_landscape.set(Some(rect));
+    }
+}
+
+/// 手动进入时该方向已有记忆就沿用；首次见到该方向才采纳 Chromium 原生矩形。
+/// 返回值第二项表示是否首次记住（仅用于日志区分 normalize / restore）。
+fn manual_pip_layout(
+    remembered: Option<PipRect>,
+    native: PipRect,
+    portrait: bool,
+) -> (PipRect, bool) {
+    let fitted = if portrait {
+        native.fit_portrait_9_16()
+    } else {
+        native
+    };
+    match remembered {
+        Some(saved) => (saved, false),
+        None => (fitted, true),
+    }
+}
+
+fn install_pip_pin(state: &AppState, rect: PipRect, until: Instant) -> bool {
+    state.pip_pin.set(Some(PipPin {
+        rect,
+        until,
+        adopt_native: false,
+        pending_seen: None,
+    }));
+    let timer = unsafe { SetTimer(Some(state.hwnd), PIP_PIN_TIMER_ID, 25, None) };
+    if timer == 0 {
+        state.pip_pin.set(None);
+        return false;
+    }
+    true
+}
+
 /// 宿主收到滚轮命令、页面尚未确认是否真正切条前，只记住此刻的窗口矩形，不启动定时器。
 fn remember_pip_candidate(state: &AppState) {
     if state.pip_pin.get().is_some() {
         return;
     }
-    let Some(pip) = owned_visible_pip_window() else {
-        return;
-    };
-    let mut rect = RECT::default();
-    if unsafe { GetWindowRect(pip, &mut rect) }.is_err() {
-        return;
-    }
-    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-    if w > 0 && h > 0 {
-        state.pip_candidate.set(Some((rect.left, rect.top, w, h)));
+    if let Some(rect) = owned_visible_pip_window().and_then(PipRect::from_window) {
+        state.pip_candidate.set(Some(rect));
     }
 }
 
@@ -252,36 +340,23 @@ fn arm_pip_pin(state: &AppState) {
     }
     // 页面确认消息可能晚于它同步调用 exitPictureInPicture()：优先用宿主在滚轮时刻
     // 捕获的候选矩形；若窗口仍可见则读取实时矩形（用户可能刚手动移动/缩放过）。
-    let mut live_rect = None;
-    if let Some(pip) = owned_visible_pip_window() {
-        let mut rect = RECT::default();
-        if unsafe { GetWindowRect(pip, &mut rect) }.is_ok() {
-            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-            if w > 0 && h > 0 {
-                live_rect = Some((rect.left, rect.top, w, h));
-            }
-        }
-    }
-    let Some((x, y, w, h)) = live_rect.or(state.pip_candidate.get()) else {
+    let live_rect = owned_visible_pip_window().and_then(PipRect::from_window);
+    let Some(rect) = live_rect.or(state.pip_candidate.get()) else {
         return;
     };
-    let pin = PipPin {
-        x,
-        y,
-        w,
-        h,
-        until: deadline,
-    };
-    state.pip_pin.set(Some(pin));
+    // 此刻仍在播放旧视频：方向只认进入/激活时由视频自然尺寸确认的 pip_portrait，
+    // 不按窗口形状猜测（用户可以把竖屏视频的小窗手动拉成宽扁形）。
+    remember_pip_layout(state, state.pip_portrait.get(), rect);
     state.pip_candidate.set(None);
-    let timer = unsafe { SetTimer(Some(state.hwnd), PIP_PIN_TIMER_ID, 25, None) };
-    if timer == 0 {
-        state.pip_pin.set(None);
+    if !install_pip_pin(state, rect, deadline) {
         return;
     }
     prefs::log_line(
         &state.data_dir,
-        &format!("[pip] pin start rect={},{} {}x{}", pin.x, pin.y, pin.w, pin.h),
+        &format!(
+            "[pip] pin start rect={},{} {}x{}",
+            rect.x, rect.y, rect.w, rect.h
+        ),
     );
 }
 
@@ -297,7 +372,7 @@ fn release_pip_pin(state: &AppState) {
 }
 
 fn enforce_pip_pin(state: &AppState) {
-    let Some(pin) = state.pip_pin.get() else {
+    let Some(mut pin) = state.pip_pin.get() else {
         return;
     };
     if Instant::now() >= pin.until {
@@ -311,7 +386,55 @@ fn enforce_pip_pin(state: &AppState) {
     if unsafe { GetWindowRect(pip, &mut rect) }.is_err() {
         return;
     }
-    if rect.left == pin.x && rect.top == pin.y && rect.right - rect.left == pin.w && rect.bottom - rect.top == pin.h {
+    let seen_rect = PipRect {
+        x: rect.left,
+        y: rect.top,
+        w: rect.right - rect.left,
+        h: rect.bottom - rect.top,
+    };
+    if pin.adopt_native {
+        let portrait = state.pip_portrait.get();
+        if (seen_rect.h > seen_rect.w) != portrait {
+            pin.pending_seen = None;
+            state.pip_pin.set(Some(pin));
+            return;
+        }
+        // 连续两次（相隔一个 25ms tick）看到同一个原生新方向矩形才采纳，避开切窗瞬态。
+        if pin.pending_seen != Some(seen_rect) {
+            pin.pending_seen = Some(seen_rect);
+            state.pip_pin.set(Some(pin));
+            return;
+        }
+        let target = if portrait {
+            seen_rect.fit_portrait_9_16()
+        } else {
+            seen_rect
+        };
+        remember_pip_layout(state, portrait, target);
+        pin.rect = target;
+        pin.adopt_native = false;
+        pin.pending_seen = None;
+        state.pip_pin.set(Some(pin));
+        prefs::log_line(
+            &state.data_dir,
+            &format!(
+                "[pip] layout portrait={portrait} native={},{} {}x{} target={},{} {}x{}",
+                seen_rect.x,
+                seen_rect.y,
+                seen_rect.w,
+                seen_rect.h,
+                target.x,
+                target.y,
+                target.w,
+                target.h
+            ),
+        );
+    }
+    if rect.left == pin.rect.x
+        && rect.top == pin.rect.y
+        && rect.right - rect.left == pin.rect.w
+        && rect.bottom - rect.top == pin.rect.h
+    {
         return;
     }
     let seen = format!(
@@ -325,10 +448,10 @@ fn enforce_pip_pin(state: &AppState) {
         SetWindowPos(
             pip,
             None,
-            pin.x,
-            pin.y,
-            pin.w,
-            pin.h,
+            pin.rect.x,
+            pin.rect.y,
+            pin.rect.w,
+            pin.rect.h,
             SWP_NOZORDER | SWP_NOACTIVATE,
         )
     }
@@ -337,9 +460,92 @@ fn enforce_pip_pin(state: &AppState) {
         &state.data_dir,
         &format!(
             "[pip] pin restore seen=[{}] -> {},{} {}x{} ok={ok}",
-            seen, pin.x, pin.y, pin.w, pin.h
+            seen, pin.rect.x, pin.rect.y, pin.rect.w, pin.rect.h
         ),
     );
+}
+
+/// 页面在新视频进入 PiP 前上报其自然方向；若与当前窗口方向不同，切到该方向记住的布局。
+/// 该方向从未见过时不抢先用旧方向矩形改写窗口，而是等 Chromium 按自然尺寸给出原生矩形后采纳。
+fn set_pip_orientation(state: &AppState, portrait: bool) {
+    let previous = state.pip_portrait.get();
+    state.pip_portrait.set(portrait);
+    if previous == portrait {
+        return;
+    }
+    let Some(pin) = state.pip_pin.get() else {
+        return;
+    };
+    let remembered = if portrait {
+        state.pip_layout_portrait.get()
+    } else {
+        state.pip_layout_landscape.get()
+    };
+    if let Some(target) = remembered {
+        state.pip_pin.set(Some(PipPin {
+            rect: target,
+            until: pin.until,
+            adopt_native: false,
+            pending_seen: None,
+        }));
+        prefs::log_line(
+            &state.data_dir,
+            &format!(
+                "[pip] layout portrait={portrait} target={},{} {}x{}",
+                target.x, target.y, target.w, target.h
+            ),
+        );
+    } else {
+        state.pip_pin.set(Some(PipPin {
+            rect: pin.rect,
+            until: pin.until,
+            adopt_native: true,
+            pending_seen: None,
+        }));
+        prefs::log_line(
+            &state.data_dir,
+            &format!("[pip] layout portrait={portrait} adopt-native"),
+        );
+    }
+}
+
+/// 用户直接点击进入 PiP（没有切条 pin）时沿用该方向已记住的布局；首次进入则采纳原生矩形并记住。
+/// 竖屏非 9:16 时锚定右下角拟合，且不缩小 Chromium 的原生宽高。
+fn record_manual_pip_layout(state: &AppState) {
+    let Some(rect) = owned_visible_pip_window().and_then(PipRect::from_window) else {
+        return;
+    };
+    let portrait = state.pip_portrait.get();
+    let remembered = if portrait {
+        state.pip_layout_portrait.get()
+    } else {
+        state.pip_layout_landscape.get()
+    };
+    let (target, first_sight) = manual_pip_layout(remembered, rect, portrait);
+    if first_sight {
+        remember_pip_layout(state, portrait, target);
+    }
+    if target == rect {
+        prefs::log_line(
+            &state.data_dir,
+            &format!(
+                "[pip] layout portrait={portrait} rect={},{} {}x{}",
+                target.x, target.y, target.w, target.h
+            ),
+        );
+        return;
+    }
+    let until = Instant::now() + Duration::from_millis(PIP_PIN_RELEASE_GRACE_MS);
+    if install_pip_pin(state, target, until) {
+        let action = if first_sight { "normalize" } else { "restore" };
+        prefs::log_line(
+            &state.data_dir,
+            &format!(
+                "[pip] layout portrait={portrait} {action} native={},{} {}x{} target={},{} {}x{}",
+                rect.x, rect.y, rect.w, rect.h, target.x, target.y, target.w, target.h
+            ),
+        );
+    }
 }
 
 fn call_pip_cmd(wv: &ICoreWebView2, cmd: &str) {
@@ -470,7 +676,10 @@ struct AppState {
     fullscreen_backup: RefCell<Option<FullscreenBackup>>,
     pip_active: Cell<bool>,
     pip_pin: Cell<Option<PipPin>>,
-    pip_candidate: Cell<Option<(i32, i32, i32, i32)>>,
+    pip_candidate: Cell<Option<PipRect>>,
+    pip_portrait: Cell<bool>,
+    pip_layout_landscape: Cell<Option<PipRect>>,
+    pip_layout_portrait: Cell<Option<PipRect>>,
     minimized: Cell<bool>,
 }
 
@@ -1227,12 +1436,24 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
                 release_pip_pin(state);
             }
         }
+        "pipOrientation" => {
+            let portrait = msg
+                .get("payload")
+                .and_then(|v| v.get("portrait"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            set_pip_orientation(state, portrait);
+        }
         "pipState" => {
             let active = msg.get("payload").and_then(|v| v.as_bool()).unwrap_or(false);
             state.pip_active.set(active);
             set_pip_wheel_active(active, state.hwnd);
             if active {
-                release_pip_pin(state);
+                if state.pip_pin.get().is_some() {
+                    release_pip_pin(state);
+                } else {
+                    record_manual_pip_layout(state);
+                }
             } else {
                 stop_pip_pin(state);
             }
@@ -2049,6 +2270,9 @@ fn main() {
             pip_active: Cell::new(false),
             pip_pin: Cell::new(None),
             pip_candidate: Cell::new(None),
+            pip_portrait: Cell::new(false),
+            pip_layout_landscape: Cell::new(None),
+            pip_layout_portrait: Cell::new(None),
             minimized: Cell::new(false),
         });
         let raw_state = Box::into_raw(Box::new(state.clone()));
@@ -2180,5 +2404,108 @@ mod tests {
         prefs.disabled_scripts.push("00-core.js".to_string());
         assert!(probe_userscripts(&app_dir, &prefs).is_err());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pip_rect_keeps_native_portrait_width_when_fitting_9_16() {
+        let raw = PipRect {
+            x: 100,
+            y: 50,
+            w: 360,
+            h: 480,
+        };
+        let fixed = raw.fit_portrait_9_16();
+        assert_eq!(
+            fixed,
+            PipRect {
+                x: 100,
+                y: -110,
+                w: 360,
+                h: 640
+            }
+        );
+        assert_eq!(fixed.right(), raw.right());
+        assert_eq!(fixed.bottom(), raw.bottom());
+        assert!(fixed.w >= raw.w && fixed.h >= raw.h);
+        assert!(fixed.has_aspect(9, 16));
+        assert_eq!(fixed.fit_portrait_9_16(), fixed);
+    }
+
+    #[test]
+    fn pip_rect_normalizes_observed_non_9_16_portrait_without_shrinking_native() {
+        // 本机 150% DPI 实测：720x1122 视频被 Chromium 放进 426x664 原生小窗。
+        let raw = PipRect {
+            x: 2176,
+            y: 832,
+            w: 426,
+            h: 664,
+        };
+        let fixed = raw.fit_portrait_9_16();
+        assert_eq!(
+            fixed,
+            PipRect {
+                x: 2176,
+                y: 739,
+                w: 426,
+                h: 757
+            }
+        );
+        assert_eq!(fixed.right(), raw.right());
+        assert_eq!(fixed.bottom(), raw.bottom());
+        assert!(fixed.w >= raw.w && fixed.h >= raw.h);
+        assert!(fixed.has_aspect(9, 16));
+    }
+
+    #[test]
+    fn pip_rect_keeps_native_9_16_portrait_unchanged() {
+        let native = PipRect {
+            x: 1986,
+            y: 743,
+            w: 426,
+            h: 758,
+        };
+        assert!(native.has_aspect(9, 16));
+        assert_eq!(native.fit_portrait_9_16(), native);
+    }
+
+    #[test]
+    fn pip_manual_layout_reuses_direction_memory_and_fits_first_portrait() {
+        let remembered_landscape = PipRect {
+            x: 1988,
+            y: 1193,
+            w: 542,
+            h: 305,
+        };
+        // 实测从竖屏退回后再次手动进入，Chromium 原生提议 428x321；应恢复记住的横屏布局。
+        let native_landscape = PipRect {
+            x: 1988,
+            y: 1175,
+            w: 428,
+            h: 321,
+        };
+        assert_eq!(
+            manual_pip_layout(Some(remembered_landscape), native_landscape, false),
+            (remembered_landscape, false)
+        );
+        let native_portrait = PipRect {
+            x: 2176,
+            y: 832,
+            w: 426,
+            h: 664,
+        };
+        let fitted = PipRect {
+            x: 2176,
+            y: 739,
+            w: 426,
+            h: 757,
+        };
+        assert_eq!(
+            manual_pip_layout(None, native_portrait, true),
+            (fitted, true)
+        );
+        assert_eq!(
+            manual_pip_layout(Some(fitted), native_portrait, true),
+            (fitted, false)
+        );
     }
 }

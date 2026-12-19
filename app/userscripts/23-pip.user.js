@@ -78,6 +78,17 @@
     } catch (e) {}
   }
 
+  function notifyOrientation(video) {
+    try {
+      var w = video && video.videoWidth || 0;
+      var h = video && video.videoHeight || 0;
+      var portrait = w > 0 && h > 0 && h > w;
+      if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+        window.chrome.webview.postMessage(JSON.stringify({ type: 'pipOrientation', payload: { portrait: portrait, width: w, height: h } }));
+      }
+    } catch (e) {}
+  }
+
   function showToast(text) {
     ensureToast();
     if (!ui.toast) return;
@@ -381,6 +392,7 @@
       if (next.hasAttribute('disablepictureinpicture')) next.removeAttribute('disablepictureinpicture');
       try { await next.play(); } catch (e4) {}
       if (token !== state.switchToken) return false;
+      notifyOrientation(next);
       await next.requestPictureInPicture();
       if (token !== state.switchToken || !state.enabled) {
         try { await document.exitPictureInPicture(); } catch (e6) {}
@@ -464,6 +476,7 @@
         video.disablePictureInPicture = false;
         if (video.hasAttribute('disablepictureinpicture')) video.removeAttribute('disablepictureinpicture');
       } catch (e0) {}
+      notifyOrientation(video);
       var p = video.requestPictureInPicture();
       if (p && typeof p.catch === 'function') {
         p.catch(function (err) {
@@ -502,6 +515,7 @@
         return;
       }
       state.video = v;
+      notifyOrientation(v);
       notifyHost(true);
       renderButton();
     }, true);
