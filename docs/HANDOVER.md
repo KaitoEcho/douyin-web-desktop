@@ -1,7 +1,7 @@
 # 项目交接手册
 
 > 面向下一个维护这个仓库的人，或者下一个 AI。
-> 更新基准：**v2.6.0 / 2026-12-18**。行为以源码和实测为准，本文解释“为什么”。
+> 更新基准：**v2.6.1 / 2026-12-19**。行为以源码和实测为准，本文解释“为什么”。
 
 ## 1. 先用一分钟认识它
 
@@ -32,7 +32,7 @@ Douyin Web Desktop 是一个个人维护的 Windows 桌面壳：把 `www.douyin.
 
 ## 3. 当前版本与完成度
 
-当前正式发布版 **v2.6.0**：在 v2.5.0 首次加入的实验性画中画（`23-pip.user.js`，`pipEnabled` 默认关闭；原生 PiP，详见 §5.4.3）基础上，新增**在 PiP 小窗内滚动滚轮切换上一条／下一条视频**（含主窗最小化时），并保留宿主/后台防误暂停守卫、`__dyGetPrefs` 实时偏好刷新、下载默认项保存不重置新偏好的修复。v2.4.0 的 18 号空开关清理、A-B 循环、设置页固定尺寸与增强子页重构、候选脚本研究文档保持；悬浮按钮窗口/弹层自适应仍为**实验性（未完成）**（见 README 同名章节）。
+当前正式发布版 **v2.6.1**：在 v2.6.0 的画中画（`23-pip.user.js`，`pipEnabled` 默认关闭；原生 PiP，详见 §5.4.3）和 PiP 小窗滚轮切换上一条／下一条视频（含主窗最小化时）基础上，修复更新器签名下载无重试导致的连接超时失败（见 §5.6）。v2.5.0 的宿主/后台防误暂停守卫、`__dyGetPrefs` 实时偏好刷新、下载默认项保存不重置新偏好保持；悬浮按钮窗口/弹层自适应仍为**实验性（未完成）**（见 README 同名章节）。
 
 ### 用户已经能用的
 
@@ -209,6 +209,7 @@ DouyinLaunch.exe (Rust / Win32 主线程)
 - 更新源固定 GitHub `KaitoEcho/douyin-web-desktop`。客户端内嵌 Ed25519 公钥；发布用离线私钥签名 `Douyin-Web-Desktop-Portable.zip`，生成 `.sig`。
 - `.sig` 是 ZIP 原始字节的签名：验证发布者与完整性，不加密、不包含代码。普通用户手动装只需 ZIP；自动更新要求 Release 同时有 zip 与 `.sig`，客户端自己下载两者。
 - 更新流程：查询 latest → 下载/复用缓存 → 校验大小/SHA256 → 验签 → 解压到 `.dwd-update/stage` → helper 等旧进程退出 → 备份并替换（exe 最后）→ 新程序启动并创建 WebView2 后确认；失败走回滚。
+- 下载重试（v2.6.1）：`download_with_retry_opts(url, expected_size, timeout_secs, attempts, base_delay_ms)` 统一重试；更新包 `download_with_retry` 为 3 次、120 秒超时、600ms 起指数退避；`.sig` 用 `download_signature` 4 次、30 秒超时、800ms 起指数退避。此前 `.sig` 只尝试一次 20 秒，网络连接超时会直接报“下载更新签名失败”。重试只处理下载阶段，SHA256 与 Ed25519 验签保持不变，校验失败仍取消更新。后台预取与 `prepare_update` 都走相同函数。
 - **正式发布唯一入口**：提交全部源码并保证除 manifest 外干净 → `scripts\release.ps1 -Publish -NotesFile ...`。它会构建、签名、验签、只提交 `releases/PACKAGE_SHA256.txt`（`release: vX.Y.Z`）、push main、建 tag/Release（zip+sig）、回读校验 latest。
 - 禁止手工 `gh release create/upload`、禁止覆盖已发布版本、禁止换私钥或把私钥写进仓库/日志/对话。
 - 版本必须同步在 `VERSION`、`src-launcher/Cargo.toml`、`src-launcher/Cargo.lock`、`scripts/build-portable.ps1`；README/CHANGELOG 更新当前版本。发布后要用上一版已安装客户端真实点“检查更新→立即更新”，并核对新 exe 版本与运行状态。

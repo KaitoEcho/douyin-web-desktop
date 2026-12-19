@@ -269,12 +269,26 @@ fn download_bytes(url: &str, expected_size: u64, timeout_secs: u64) -> Result<Ve
 }
 
 fn download_with_retry(url: &str, expected_size: u64) -> Result<Vec<u8>, String> {
+    download_with_retry_opts(url, expected_size, 120, 3, 600)
+}
+
+fn download_signature(url: &str) -> Result<Vec<u8>, String> {
+    download_with_retry_opts(url, 0, 30, 4, 800)
+}
+
+fn download_with_retry_opts(
+    url: &str,
+    expected_size: u64,
+    timeout_secs: u64,
+    attempts: u32,
+    base_delay_ms: u64,
+) -> Result<Vec<u8>, String> {
     let mut last_err = String::from("下载失败");
-    for attempt in 0..3 {
+    for attempt in 0..attempts {
         if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(400 * attempt as u64));
+            std::thread::sleep(Duration::from_millis(base_delay_ms * (1u64 << (attempt - 1))));
         }
-        match download_bytes(url, expected_size, 120) {
+        match download_bytes(url, expected_size, timeout_secs) {
             Ok(data) => return Ok(data),
             Err(e) => last_err = e,
         }
@@ -548,7 +562,7 @@ pub fn prefetch_update(data_dir: &Path) -> Result<(), String> {
     if sha256_hex(&data) != expected {
         return Err("更新包 SHA256 校验失败".into());
     }
-    let sig_b64 = download_bytes(&sig_url, 0, 20)?;
+    let sig_b64 = download_signature(&sig_url)?;
     let sig_text = String::from_utf8(sig_b64).map_err(|_| "更新签名不是有效文本".to_string())?;
     verify_release_signature(&data, &sig_text)?;
     let cache_dir = data_dir.join("update-cache");
@@ -654,7 +668,7 @@ pub fn prepare_update(data_dir: &Path) -> Result<Value, String> {
         if actual != expected {
             return Err("更新包 SHA256 校验失败，已取消更新".into());
         }
-        let sig_b64 = download_bytes(&sig_url, 0, 20)
+        let sig_b64 = download_signature(&sig_url)
             .map_err(|e| format!("下载更新签名失败：{e}"))?;
         let sig_text = String::from_utf8(sig_b64).map_err(|_| "更新签名不是有效文本".to_string())?;
         verify_release_signature(&data, &sig_text)?;
