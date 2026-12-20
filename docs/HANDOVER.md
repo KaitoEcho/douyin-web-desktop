@@ -304,6 +304,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -NotesFi
 - **AI 喜好**：界面和配置保留，自动判断待重新启用、测试与安全评审。
 - **打包说明文件名**：见 §3/§6，后续维护时修。
 
+## 9.1 本地重构与优化记录（v2.7.0）
+
+- **Rust 宿主 HTTP 与依赖收敛**：移除 `ureq`、`webpki-roots 0.26`、`Win32_System_Diagnostics_ToolHelp`；`sha2` 统一到 `0.10`（复用 `ed25519-dalek` 依赖树），消除 `sha2/digest/block-buffer/crypto-common/cpufeatures` 双份编译。`downloader.rs` 暴露共享 `shared_runtime()` 与 `shared_http_client()`，供 `parse_once`、`updater.rs`、`main.rs::execute_http` 复用。Release 体积从 README 记录的约 3.48 MB 降至 3.23 MB（3,385,856 字节）。
+- **PiP 滚轮钩子重构**：改用 `ICoreWebView2::BrowserProcessId()` 缓存 PID 做 O(1) 校验，移除钩子内 `CreateToolhelp32Snapshot` 全进程枚举；钩子改为仅在 `pipState=true` 时安装、`pipState=false`/导航/`WM_DESTROY` 卸载；节流时间戳改单调时钟；记忆的 PiP 矩形恢复时增加 `clamp_to_nearest_monitor` 防止跨屏/DPI 失踪；忽略 `0x0` 视频尺寸上报。
+- **稳定性加固**：接入 `add_ProcessFailed`（渲染进程退出带 30 秒冷却自动 `Reload`，浏览器进程退出弹窗提示）；单实例互斥量改为 `InstanceGuard` RAII 释放并仅在 `IsIconic` 时 `SW_RESTORE`；`prefs.rs` 写入增加 `sync_all` 与 3 次 rename 短重试；`setPrefs` 缺失 `parseApi` 时保留旧值；`updater.rs` 统一大小写不敏感比较 `DouyinLaunch.exe`，状态文件损坏且无备份时清理残留目录。
+- **用户脚本修复与补齐**：
+  - `00-gm-shim.js`：修复 `findNativeSwitchRect` 多候选分支返回 `rect` 而非 `{el, rect}` 导致 `hit.el` 丢失的 bug；`findModalBar` 改为相对 `rect.top/bottom` 动态判断左侧弹幕内容；`aside` `ResizeObserver` 用 `WeakSet` 去重；`GM_xmlhttpRequest` 补 `ontimeout`、`AbortController` 与安全 `atob`；齿轮按钮补键盘可访问性；移除死函数 `activePlayingVideo`；允许 AI 喜好保存空内容。
+  - `10-frequenk-enhancer.user.js`：`checkAd`/`checkBlockedAccount` 增加单视频去重；`onlyResolution` 等选项挂载后再判断，菜单已挂载但没有目标档位时只跳过一次，不再无限等待；`showKeywordDialog` 补空值守卫；`loadAiProviders` 与 `LiveEnhancer` 配置读取补 `JSON.parse` 容错；`liveSkipSignature` 优先 `textContent` 避免强制回流；直播文案扫描收敛到可见 `feed-live` 卡内部；`startSkipCheck` 在 `document.hidden` 时暂停；`UIFactory.createDialog` 退出时清理 `document` 点击监听；`LiveEnhancer` 净化面板补空值保护；`postChat` 校验 HTTP 状态码范围；`saveAiPreference` 复用 `validateProvider` 并允许空偏好文案；统一 `maxSeconds` 默认值为 10。
+  - `11-akface-fullscreen.user.js`：修复 `[4K|...]` 字符类正则与大小写排序错误、重复 `mousemove` 绑定、重复 CSS。
+  - `16-save-video.js`：新增「截取当前画面（复制 PNG）」（失败或剪贴板受限时回退下载或诚实提示 CORS/DRM 错误），下载按钮补键盘可访问性。
+  - `21-emoji-manager.js`：修正打开管理界面时 Host `z-index` 被其他悬浮控件压住的问题并接入 `dwd-popup-open` 互斥；补齐下载/加载/删除并发互斥与 `lbDelete` 禁用；关闭及回收卡片时释放 `img.src` 并清理已删除项的 `fileCache`；静态图转 GIF 也遵守 `GIF_MAX_SIDE` 并使用 `gif.bytesView()`；避免 `dragTick`/`updateDragSelection` 同帧双读 rect；避免重复绑定全局监听与 `ResizeObserver` 泄漏；有 `__dyHttp` 时跳过重复 `gmFetchBlob` 调用。
+- **未做与待实测**：以上改动已通过 `cargo test` 41/41、`cargo build --release`、`node --check` 10/10 与 `node --test scripts/rnd-tests/userscript-all.test.mjs` 26/26；尚未做真实 WebView2 端到端交互/截图/PiP/更新回滚实测，也未提交、未推送、未发版。
+
 ## 10. 交接完成检查
 
 - [ ] 能说清用户装到的 ZIP 里实际包含什么，以及 `.sig` 为什么存在。

@@ -12,12 +12,11 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicIsize, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
@@ -28,14 +27,11 @@ use windows::Win32::Graphics::Dwm::{
     DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, GetMonitorInfoW, MonitorFromWindow, HBRUSH, MONITORINFO,
+    CreateSolidBrush, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, HBRUSH, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
@@ -59,47 +55,26 @@ const PIP_PIN_TIMER_ID: usize = 0x4450;
 const PIP_PIN_MAX_HOLD_MS: u64 = 8000;
 const PIP_PIN_RELEASE_GRACE_MS: u64 = 1200;
 static TRACE_T0: OnceLock<Instant> = OnceLock::new();
-static HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+static WEBVIEW_BROWSER_PID: AtomicU32 = AtomicU32::new(0);
+static PIP_MONOTONIC_T0: OnceLock<Instant> = OnceLock::new();
 static PIP_MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static PIP_WHEEL_HOOK: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PIP_LAST_WHEEL_TICK: AtomicU64 = AtomicU64::new(0);
+static LAST_RENDER_CRASH_MS: AtomicU64 = AtomicU64::new(0);
 
-fn process_is_descendant_of_self(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    let self_pid = std::process::id();
-    if pid == self_pid {
-        return true;
-    }
-    unsafe {
-        let snap = match CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
-            Ok(h) => h,
-            Err(_) => return false,
-        };
-        let mut entry = PROCESSENTRY32W::default();
-        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut parents: HashMap<u32, u32> = HashMap::new();
-        if Process32FirstW(snap, &mut entry).is_ok() {
-            loop {
-                parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
-                if Process32NextW(snap, &mut entry).is_err() {
-                    break;
-                }
-            }
+fn monotonic_ms() -> u64 {
+    PIP_MONOTONIC_T0
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
+fn uninstall_pip_wheel_hook() {
+    let raw = PIP_WHEEL_HOOK.swap(std::ptr::null_mut(), Ordering::AcqRel);
+    if !raw.is_null() {
+        unsafe {
+            let _ = UnhookWindowsHookEx(HHOOK(raw));
         }
-        let _ = CloseHandle(snap);
-        let mut cur = pid;
-        for _ in 0..12 {
-            if cur == self_pid {
-                return true;
-            }
-            match parents.get(&cur).copied() {
-                Some(p) if p != 0 && p != cur => cur = p,
-                _ => break,
-            }
-        }
-        false
     }
 }
 
@@ -110,8 +85,8 @@ unsafe extern "system" fn pip_mouse_hook(code: i32, wparam: WPARAM, lparam: LPAR
         let delta = ((info.mouseData >> 16) as u16 as i16) as i32;
         let main_hwnd = PIP_MAIN_HWND.load(Ordering::Relaxed);
         if delta != 0 && main_hwnd != 0 {
-            // Only react to a visible PiP window owned by this app's own WebView2
-            // process tree, and only when it is really the window under the cursor.
+            // O(1) PID match against cached ICoreWebView2::BrowserProcessId() — no Toolhelp32
+            // snapshot inside WH_MOUSE_LL, avoiding LowLevelHooksTimeout stalls.
             if let Some(pip) = owned_visible_pip_window() {
                 let hit = unsafe { WindowFromPoint(info.pt) };
                 let mut rect = RECT::default();
@@ -119,32 +94,29 @@ unsafe extern "system" fn pip_mouse_hook(code: i32, wparam: WPARAM, lparam: LPAR
                     && unsafe { GetAncestor(hit, GA_ROOT) } == pip
                     && GetWindowRect(pip, &mut rect).is_ok()
                 {
-                let inside = info.pt.x >= rect.left
-                    && info.pt.x <= rect.right
-                    && info.pt.y >= rect.top
-                    && info.pt.y <= rect.bottom;
-                if inside {
-                    // Chromium's native PiP overlay resets its 2.5s controls auto-hide
-                    // timer on every wheel event. Swallow the wheel after handling it
-                    // here so continuous scrolling doesn't keep the controls scrim
-                    // (about 40% black over the whole PiP frame) alive.
-                    consumed = true;
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or(0);
-                    let last = PIP_LAST_WHEEL_TICK.load(Ordering::Relaxed);
-                    if now.saturating_sub(last) >= 650 {
-                        PIP_LAST_WHEEL_TICK.store(now, Ordering::Relaxed);
-                        let dir: usize = if delta > 0 { 1 } else { usize::MAX };
-                        let _ = PostMessageW(
-                            Some(HWND(main_hwnd as *mut core::ffi::c_void)),
-                            WM_APP_PIP_WHEEL,
-                            WPARAM(dir),
-                            LPARAM(0),
-                        );
+                    let inside = info.pt.x >= rect.left
+                        && info.pt.x <= rect.right
+                        && info.pt.y >= rect.top
+                        && info.pt.y <= rect.bottom;
+                    if inside {
+                        // Chromium's native PiP overlay resets its 2.5s controls auto-hide
+                        // timer on every wheel event. Swallow the wheel after handling it
+                        // here so continuous scrolling doesn't keep the controls scrim
+                        // (about 40% black over the whole PiP frame) alive.
+                        consumed = true;
+                        let now = monotonic_ms();
+                        let last = PIP_LAST_WHEEL_TICK.load(Ordering::Relaxed);
+                        if now.saturating_sub(last) >= 650 {
+                            PIP_LAST_WHEEL_TICK.store(now, Ordering::Relaxed);
+                            let dir: usize = if delta > 0 { 1 } else { usize::MAX };
+                            let _ = PostMessageW(
+                                Some(HWND(main_hwnd as *mut core::ffi::c_void)),
+                                WM_APP_PIP_WHEEL,
+                                WPARAM(dir),
+                                LPARAM(0),
+                            );
+                        }
                     }
-                }
                 }
             }
         }
@@ -156,7 +128,7 @@ unsafe extern "system" fn pip_mouse_hook(code: i32, wparam: WPARAM, lparam: LPAR
 }
 
 fn install_pip_wheel_hook() -> i32 {
-    if !PIP_WHEEL_HOOK.load(Ordering::Relaxed).is_null() {
+    if !PIP_WHEEL_HOOK.load(Ordering::Acquire).is_null() {
         return 0;
     }
     let hmod = unsafe { GetModuleHandleW(None).unwrap_or_default() };
@@ -169,21 +141,26 @@ fn install_pip_wheel_hook() -> i32 {
         )
     } {
         Ok(hook) => {
-            PIP_WHEEL_HOOK.store(hook.0, Ordering::Relaxed);
+            PIP_WHEEL_HOOK.store(hook.0, Ordering::Release);
             0
         }
         Err(e) => {
-            PIP_WHEEL_HOOK.store(std::ptr::null_mut(), Ordering::Relaxed);
+            PIP_WHEEL_HOOK.store(std::ptr::null_mut(), Ordering::Release);
             e.code().0
         }
     }
 }
 
-fn set_pip_wheel_active(active: bool, hwnd: HWND) {
+fn set_pip_wheel_active(active: bool, hwnd: HWND, data_dir: &Path) {
     if active {
         PIP_MAIN_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+        let code = install_pip_wheel_hook();
+        if code != 0 {
+            prefs::log_line(data_dir, &format!("[pip] wheel hook install failed code={code}"));
+        }
     } else {
         PIP_MAIN_HWND.store(0, Ordering::Relaxed);
+        uninstall_pip_wheel_hook();
     }
 }
 
@@ -240,6 +217,36 @@ impl PipRect {
             }
         }
     }
+    fn clamp_to_work_area(self, work: RECT) -> Self {
+        let max_w = (work.right - work.left).max(1);
+        let max_h = (work.bottom - work.top).max(1);
+        let w = self.w.min(max_w);
+        let h = self.h.min(max_h);
+        let x = self.x.clamp(work.left, work.right - w);
+        let y = self.y.clamp(work.top, work.bottom - h);
+        Self { x, y, w, h }
+    }
+
+    fn clamp_to_nearest_monitor(self) -> Self {
+        let r = RECT {
+            left: self.x,
+            top: self.y,
+            right: self.right(),
+            bottom: self.bottom(),
+        };
+        unsafe {
+            let monitor = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                self.clamp_to_work_area(info.rcWork)
+            } else {
+                self
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -252,6 +259,10 @@ struct PipPin {
 }
 
 fn owned_visible_pip_window() -> Option<HWND> {
+    let browser_pid = WEBVIEW_BROWSER_PID.load(Ordering::Relaxed);
+    if browser_pid == 0 {
+        return None;
+    }
     for title in [w!("画中画"), w!("Picture in picture")] {
         let mut after: Option<HWND> = None;
         while let Ok(pip) =
@@ -260,7 +271,7 @@ fn owned_visible_pip_window() -> Option<HWND> {
             after = Some(pip);
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(pip, Some(&mut pid)) };
-            if process_is_descendant_of_self(pid) && unsafe { IsWindowVisible(pip).as_bool() } {
+            if pid == browser_pid && unsafe { IsWindowVisible(pip).as_bool() } {
                 return Some(pip);
             }
         }
@@ -481,7 +492,7 @@ fn set_pip_orientation(state: &AppState, portrait: bool) {
     } else {
         state.pip_layout_landscape.get()
     };
-    if let Some(target) = remembered {
+    if let Some(target) = remembered.map(PipRect::clamp_to_nearest_monitor) {
         state.pip_pin.set(Some(PipPin {
             rect: target,
             until: pin.until,
@@ -521,7 +532,11 @@ fn record_manual_pip_layout(state: &AppState) {
     } else {
         state.pip_layout_landscape.get()
     };
-    let (target, first_sight) = manual_pip_layout(remembered, rect, portrait);
+    let (target, first_sight) = manual_pip_layout(
+        remembered.map(PipRect::clamp_to_nearest_monitor),
+        rect,
+        portrait,
+    );
     if first_sight {
         remember_pip_layout(state, portrait, target);
     }
@@ -567,14 +582,6 @@ fn call_pip_cmd(wv: &ICoreWebView2, cmd: &str) {
             &handler,
         )
     };
-}
-
-fn shared_http_agent() -> &'static ureq::Agent {
-    HTTP_AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(15))
-            .build()
-    })
 }
 
 fn trace_enabled() -> bool {
@@ -1102,54 +1109,79 @@ fn validate_writable_dir(dir: &str) -> std::result::Result<(), String> {
 }
 
 fn execute_http(req: HttpReq) -> std::result::Result<Value, String> {
+    let trimmed_url = req.url.trim();
+    if !(trimmed_url.starts_with("https://") || trimmed_url.starts_with("http://")) {
+        return Err("unsupported url scheme".to_string());
+    }
     let timeout_ms = req.timeout.unwrap_or(60000).clamp(1000, 120000);
-    let method = req.method.as_deref().unwrap_or("GET").to_ascii_uppercase();
-    let mut r = shared_http_agent()
-        .request(&method, &req.url)
-        .timeout(Duration::from_millis(timeout_ms));
-    if let Some(hdrs) = &req.headers {
-        for (k, v) in hdrs {
-            r = r.set(k, v);
+    let method_str = req.method.as_deref().unwrap_or("GET").to_ascii_uppercase();
+    let method = reqwest::Method::from_bytes(method_str.as_bytes())
+        .map_err(|e| format!("invalid http method: {e}"))?;
+    let client = downloader::shared_http_client()?;
+    let rt = req.response_type.as_deref().unwrap_or("text").to_string();
+    let headers = req.headers;
+    let body = req.body;
+    let url = trimmed_url.to_string();
+    downloader::shared_runtime().block_on(async move {
+        let mut builder = client
+            .request(method, &url)
+            .timeout(Duration::from_millis(timeout_ms));
+        if let Some(hdrs) = headers {
+            for (k, v) in hdrs {
+                builder = builder.header(&k, &v);
+            }
         }
-    }
-    let resp = match req.body {
-        Some(b) if !b.is_empty() => r.send_string(&b),
-        _ => r.call(),
-    };
-    let resp = match resp {
-        Ok(ok) => ok,
-        Err(ureq::Error::Status(_, r)) => r,
-        Err(e) => return Err(e.to_string()),
-    };
-    let status = resp.status();
-    let status_text = resp.status_text().to_string();
-    let final_url = resp.get_url().to_string();
-    let content_type = resp.content_type().to_string();
-    let rt = req.response_type.as_deref().unwrap_or("text");
-    if rt == "blob" || rt == "arraybuffer" {
-        let mut buf = Vec::new();
-        resp.into_reader()
-            .take(128 * 1024 * 1024)
-            .read_to_end(&mut buf)
-            .map_err(|e| e.to_string())?;
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
-        Ok(json!({
-            "status": status,
-            "statusText": status_text,
-            "finalUrl": final_url,
-            "base64": b64,
-            "contentType": content_type
-        }))
-    } else {
-        let text = resp.into_string().map_err(|e| e.to_string())?;
-        Ok(json!({
-            "status": status,
-            "statusText": status_text,
-            "finalUrl": final_url,
-            "contentType": content_type,
-            "responseText": text
-        }))
-    }
+        if let Some(b) = body {
+            if !b.is_empty() {
+                builder = builder.body(b);
+            }
+        }
+        let mut resp = builder.send().await.map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        let status_text = resp.status().canonical_reason().unwrap_or("").to_string();
+        let final_url = resp.url().to_string();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        if rt == "blob" || rt == "arraybuffer" {
+            const MAX_HTTP_BLOB_BYTES: usize = 128 * 1024 * 1024;
+            let mut buf = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+                if buf.len().saturating_add(chunk.len()) > MAX_HTTP_BLOB_BYTES {
+                    return Err("response exceeded 128MB limit".to_string());
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
+            Ok(json!({
+                "status": status,
+                "statusText": status_text,
+                "finalUrl": final_url,
+                "base64": b64,
+                "contentType": content_type
+            }))
+        } else {
+            const MAX_HTTP_TEXT_BYTES: usize = 16 * 1024 * 1024;
+            let mut buf = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+                if buf.len().saturating_add(chunk.len()) > MAX_HTTP_TEXT_BYTES {
+                    return Err("response exceeded 16MB limit".to_string());
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            let text = String::from_utf8_lossy(&buf).into_owned();
+            Ok(json!({
+                "status": status,
+                "statusText": status_text,
+                "finalUrl": final_url,
+                "contentType": content_type,
+                "responseText": text
+            }))
+        }
+    })
 }
 
 fn run_at_of(content: &str) -> &str {
@@ -1437,17 +1469,22 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
             }
         }
         "pipOrientation" => {
-            let portrait = msg
-                .get("payload")
-                .and_then(|v| v.get("portrait"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            set_pip_orientation(state, portrait);
+            if let Some(payload) = msg.get("payload") {
+                let w = payload.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let h = payload.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if w > 0.0 && h > 0.0 {
+                    let portrait = payload
+                        .get("portrait")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(h > w);
+                    set_pip_orientation(state, portrait);
+                }
+            }
         }
         "pipState" => {
             let active = msg.get("payload").and_then(|v| v.as_bool()).unwrap_or(false);
             state.pip_active.set(active);
-            set_pip_wheel_active(active, state.hwnd);
+            set_pip_wheel_active(active, state.hwnd, &state.data_dir);
             if active {
                 if state.pip_pin.get().is_some() {
                     release_pip_pin(state);
@@ -1511,6 +1548,9 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
                 let mut guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
                 if next.save_dir.is_none() {
                     next.save_dir = guard.save_dir.clone();
+                }
+                if next.parse_api.is_none() {
+                    next.parse_api = guard.parse_api.clone();
                 }
                 if next.skipped_version.is_none() {
                     next.skipped_version = guard.skipped_version.clone();
@@ -1765,6 +1805,14 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                     let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else {
                         return Ok(());
                     };
+                    let mut browser_pid = 0u32;
+                    if unsafe { wv.BrowserProcessId(&mut browser_pid) }.is_ok() && browser_pid != 0 {
+                        WEBVIEW_BROWSER_PID.store(browser_pid, Ordering::Relaxed);
+                        prefs::log_line(
+                            &state_ctrl.data_dir,
+                            &format!("[webview] browser_pid={browser_pid}"),
+                        );
+                    }
                     startup_log(&state_ctrl.data_dir, "webview: controller ready");
                     trace(&state_ctrl.data_dir, "controller ready");
                     if let Ok(exe) = std::env::current_exe() {
@@ -1889,13 +1937,59 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                         let _ = wv.add_NewWindowRequested(&nw_handler, &mut nw_token);
                     }
 
+                    let mut pf_token = 0i64;
+                    let d_pf = state_ctrl.data_dir.clone();
+                    let pf_handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                        let _ = unsafe { args.ProcessFailedKind(&mut kind) };
+                        let (reason, exit_code) = match args.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+                            Ok(a2) => {
+                                let mut r = COREWEBVIEW2_PROCESS_FAILED_REASON::default();
+                                let mut ec = 0i32;
+                                let _ = unsafe { a2.Reason(&mut r) };
+                                let _ = unsafe { a2.ExitCode(&mut ec) };
+                                (format!("{r:?}"), ec)
+                            }
+                            Err(_) => ("unknown".to_string(), 0),
+                        };
+                        prefs::log_line(
+                            &d_pf,
+                            &format!("[webview] ProcessFailed kind={kind:?} reason={reason} exitCode={exit_code}"),
+                        );
+                        if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                            || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED
+                        {
+                            let now = monotonic_ms();
+                            let prev = LAST_RENDER_CRASH_MS.load(Ordering::Relaxed);
+                            // Cooldown prevents infinite reload loops on persistent renderer crashes.
+                            if prev == 0 || now.saturating_sub(prev) >= 30_000 {
+                                LAST_RENDER_CRASH_MS.store(now, Ordering::Relaxed);
+                                if let Some(wv) = sender {
+                                    prefs::log_line(&d_pf, "[webview] attempting auto Reload after renderer exit");
+                                    let _ = unsafe { wv.Reload() };
+                                }
+                            }
+                        } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                            let text_h = HSTRING::from("WebView2 浏览器进程已退出，请重启抖音桌面版。");
+                            let caption_h = HSTRING::from("抖音桌面版 · 进程异常");
+                            unsafe {
+                                let _ = MessageBoxW(None, &text_h, &caption_h, MB_OK | MB_ICONERROR);
+                            }
+                        }
+                        Ok(())
+                    }));
+                    unsafe {
+                        let _ = wv.add_ProcessFailed(&pf_handler, &mut pf_token);
+                    }
+
                       let target_h = HSTRING::from(TARGET_URL);
                       let d1 = state_ctrl.data_dir.clone();
                       let state_nav = state_ctrl.clone();
                       let mut tok_ns = 0i64;
                       let h_ns = NavigationStartingEventHandler::create(Box::new(move |_, _| {
                           state_nav.pip_active.set(false);
-                          set_pip_wheel_active(false, state_nav.hwnd);
+                          set_pip_wheel_active(false, state_nav.hwnd, &state_nav.data_dir);
                           stop_pip_pin(&state_nav);
                           startup_log(&d1, "event NavigationStarting");
                           Ok(())
@@ -2117,8 +2211,11 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            uninstall_pip_wheel_hook();
+            PIP_MAIN_HWND.store(0, Ordering::Relaxed);
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
+                stop_pip_pin(state);
                 if let Some(ctrl) = state.controller.borrow_mut().take() {
                     unsafe {
                         let _ = ctrl.Close();
@@ -2133,23 +2230,35 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
-fn focus_existing_instance() -> bool {
-    unsafe {
-        let mutex = CreateMutexW(None, false, w!("Local\\DouyinWebDesktop_SingleInstance_V2"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(h) = mutex {
-                let _ = CloseHandle(h);
+struct InstanceGuard(HANDLE);
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
             }
+        }
+    }
+}
+
+fn acquire_single_instance() -> Option<InstanceGuard> {
+    unsafe {
+        let mutex = CreateMutexW(None, false, w!("Local\\DouyinWebDesktop_SingleInstance_V2")).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(mutex);
             if let Ok(existing) = FindWindowW(WINDOW_CLASS, WINDOW_TITLE) {
                 if !existing.is_invalid() {
-                    let _ = ShowWindow(existing, SW_RESTORE);
+                    if IsIconic(existing).as_bool() {
+                        let _ = ShowWindow(existing, SW_RESTORE);
+                    }
                     let _ = SetForegroundWindow(existing);
                 }
             }
-            return true;
+            return None;
         }
+        Some(InstanceGuard(mutex))
     }
-    false
 }
 
 fn main() {
@@ -2166,9 +2275,9 @@ fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    if focus_existing_instance() {
+    let Some(_instance_guard) = acquire_single_instance() else {
         return;
-    }
+    };
 
     let install_dir = std::env::current_exe()
         .ok()
@@ -2277,10 +2386,9 @@ fn main() {
         });
         let raw_state = Box::into_raw(Box::new(state.clone()));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_state as isize);
-        let wheel_hook_code = install_pip_wheel_hook();
         prefs::log_line(
             &data_dir,
-            &format!("[pip] wheel hook install code={wheel_hook_code}"),
+            "[pip] wheel hook deferred until PiP active",
         );
 
         let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
@@ -2373,8 +2481,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "dwd-userscript-probe-{}-{}",
             std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
@@ -2506,6 +2614,46 @@ mod tests {
         assert_eq!(
             manual_pip_layout(Some(fitted), native_portrait, true),
             (fitted, false)
+        );
+    }
+
+    #[test]
+    fn pip_rect_clamps_offscreen_remembered_layout_to_work_area() {
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1032,
+        };
+        let offscreen = PipRect {
+            x: 2400,
+            y: 1200,
+            w: 426,
+            h: 758,
+        };
+        assert_eq!(
+            offscreen.clamp_to_work_area(work),
+            PipRect {
+                x: 1920 - 426,
+                y: 1032 - 758,
+                w: 426,
+                h: 758,
+            }
+        );
+        let oversized = PipRect {
+            x: -50,
+            y: -50,
+            w: 2500,
+            h: 1500,
+        };
+        assert_eq!(
+            oversized.clamp_to_work_area(work),
+            PipRect {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1032,
+            }
         );
     }
 }

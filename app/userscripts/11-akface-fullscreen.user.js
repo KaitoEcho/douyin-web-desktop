@@ -11,6 +11,7 @@
 // @license      GPL-3.0 License
 // @run-at       document-start
 // Modified by Douyin Web Desktop project on 2026-12-16: removed the issue-feedback menu command.
+// Modified by Douyin Web Desktop project on 2026-12-20: fixed resolution priority sort & regex, fixed duplicate mousemove listener, removed duplicate CSS rule, downgraded noisy resolution console.error.
 // @namespace    https://greasyfork.org/scripts/508672
 // @supportURL   https://greasyfork.org/users/1368522
 // @homepageURL  https://github.com/akFace/userScript
@@ -75,7 +76,6 @@
 
     .js-ks-show .xgplayer-controls {opacity: 1 !important;}
     .js-ks-show .xgplayer-video-info-wrap {opacity: 1 !important;}
-    .js-ks-show .xgplayer-controls {opacity: 1 !important;}
     .js-ks-show .slider-video .positionBox {opacity: 1 !important;}
     .js-ks-show .douyin-player-controls{opacity: 1 !important;}
 
@@ -158,22 +158,19 @@
     ).filter(
       (el) =>
         el.textContent &&
-        /[4K|2K|1080P|720P|540P|智能]/i.test(el.textContent.trim())
+        /(4K|2K|1080P|720P|540P|智能)/i.test(el.textContent.trim())
     );
 
     if (resolutionOptions.length > 0) {
       const isHight = resolutionOptions.length < 4;
-      // 按照优先级排序，选择最高分辨率（假设顺序为：4k > 2k > 1080P > 720P > 540P > 智能），不区分大小写
+      // 按照优先级排序，选择最高分辨率（顺序为：4K > 2K > 1080P > 720P > 540P > 智能），不区分大小写
       const priorityOrder = ["4K", "2K", "1080P", "720P", "540P", "智能"];
-      resolutionOptions.sort((a, b) => {
-        const aPriority = priorityOrder.indexOf(
-          a.textContent.trim().toLowerCase()
-        );
-        const bPriority = priorityOrder.indexOf(
-          b.textContent.trim().toLowerCase()
-        );
-        return aPriority - bPriority;
-      });
+      const rankOf = (el) => {
+        const text = el.textContent.trim().toUpperCase();
+        const idx = priorityOrder.findIndex((p) => text.includes(p));
+        return idx === -1 ? priorityOrder.length : idx;
+      };
+      resolutionOptions.sort((a, b) => rankOf(a) - rankOf(b));
 
       // 预设小于1080p的重新设置(假设最高分辨率只有1080p)
       if (isHight) {
@@ -190,7 +187,7 @@
       }
     } else {
       loopSetIt();
-      console.error("未找到任何分辨率选项");
+      console.log("未找到任何分辨率选项");
     }
   };
 
@@ -214,12 +211,13 @@
       }, 2000);
     }
 
-    // 1. 鼠标“上去的时候”（首次移入触发按钮）激活显示并开启计时
+    let moveBound = false;
     hoverArea.addEventListener("mouseenter", () => {
       resetIdleTimer();
-
-      // 2. 只有激活之后，才开始全局监听鼠标是否在移动
-      hoverArea.addEventListener("mousemove", resetIdleTimer);
+      if (!moveBound) {
+        moveBound = true;
+        hoverArea.addEventListener("mousemove", resetIdleTimer, { passive: true });
+      }
     });
   };
 })();

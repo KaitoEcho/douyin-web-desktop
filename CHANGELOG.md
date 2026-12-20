@@ -2,6 +2,13 @@
 
 这里保存各版本的详细变更。安装和使用请看 [README](README.md)，接手维护请看 [docs/HANDOVER.md](docs/HANDOVER.md)。
 
+## v2.7.0（2026-12-20，正式版）
+
+- Rust 宿主精简与加固：移除 `ureq`、`webpki-roots 0.26` 与 `Win32_System_Diagnostics_ToolHelp`，`sha2` 统一到 `0.10` 并复用共享异步 HTTP 客户端与 tokio 运行时（exe 体积约 3.48 MB → 3.23 MB）；PiP 滚轮钩子改用缓存的 `ICoreWebView2::BrowserProcessId()` 做 O(1) PID 匹配，仅在画中画激活期间挂载，退出/导航/销毁时卸载，节流改单调时钟；记忆的 PiP 窗口矩形恢复前裁剪到最近显示器工作区；接入 `add_ProcessFailed`（渲染进程退出带 30 秒冷却自动重载，浏览器进程退出弹窗提示）；单实例互斥量改 RAII 释放，仅最小化时 `SW_RESTORE`；`prefs.rs` 写入补 `sync_all` 与短重试，`setPrefs` 缺失 `parseApi` 时保留旧值；`updater.rs` 统一大小写不敏感匹配 `DouyinLaunch.exe` 并在状态损坏且无备份时清理残留目录。
+- 新增当前画面截图：下载面板内增加「截取当前画面（复制 PNG）」，优先写入剪贴板，受限时回退下载 PNG，遇 CORS/DRM 明确报错；下载与齿轮按钮补齐键盘焦点与回车/空格触发。
+- 用户脚本修复与优化：`00-gm-shim.js` 修复多候选 `findNativeSwitchRect` 返回值结构、`findModalBar` 动态行高、`aside` `ResizeObserver` 去重及 `GM_xmlhttpRequest` 超时/安全解码；`10-frequenk-enhancer.user.js` 增加广告/屏蔽单视频去重、`onlyResolution` 等选项挂载后再判断且菜单无目标档位时只跳过一次、`showKeywordDialog` 空值守卫、`JSON.parse` 容错、直播文案扫描收敛至可见卡片内部并优先 `textContent`、`startSkipCheck` 隐藏暂停、弹窗监听清理、状态码校验与 `saveAiPreference` 校验；`11-akface-fullscreen.user.js` 修复分辨率正则/排序与重复监听；`21-emoji-manager.js` 修复打开层级被遮挡与 `dwd-popup-open` 互斥、补齐下载/加载/删除并发互斥、回收卡片释放 `img.src` 与已删缓存、静态图转 GIF 限制最大边长并改用 `gif.bytesView()`；`23-pip.user.js` 跳过 `0x0` 无效方向上报。
+- 打包修复：补回 `scripts/build-portable.ps1` 的 UTF-8 BOM，确保 Windows PowerShell 5.1 正确写入 `使用说明.txt`。
+
 ## v2.6.4（2026-12-19，正式版）
 
 - 画中画竖屏适配：竖屏视频不再被宿主固定成横屏小窗。`23-pip.user.js` 在进入或切换 PiP 前读取 `videoWidth/videoHeight` 并上报 `pipOrientation`；Rust 宿主用 `pip_portrait` 记录由视频自然尺寸确认的方向，并分别记住横屏、竖屏最近一次用于切条的窗口矩形（切条开始时归档当前实际窗口，手动首次进入时采纳原生布局）。方向归档只认已确认的视频方向，不按窗口形状猜测，手动把竖屏小窗拉宽也不会污染横屏布局。同方向切换保持该方向布局；方向变化时优先恢复该方向上次布局，切回横屏恢复原横屏大小和位置，切到竖屏使用 9:16 竖屏布局。首次见到某方向时不拿旧方向矩形硬改窗口，而是等 Chromium 按视频自然尺寸排出原生矩形并连续两次观测一致后采纳；竖屏非 9:16（如 3:4）不缩小 Chromium 的原生宽高，按 9:16 扩展需要增加的一边并保持右下角锚定，不再采用会窄于 Chromium 最小宽度、导致每 25ms 互相覆盖的简单转置尺寸。手动进入 PiP 同样优先沿用该方向已记住的布局，首次进入才采纳原生矩形。新增 `[pip] layout portrait=... target=...`、`adopt-native`、`normalize`、`restore` 日志。实测 150% DPI 下 720×1280 竖屏切条后小窗为 Chromium 原生的 426×758（约 9:16），竖屏画面满幅显示；切回横屏恢复 458×305 的横屏布局；隔离实例完整结果见交接手册 §5.4.3。

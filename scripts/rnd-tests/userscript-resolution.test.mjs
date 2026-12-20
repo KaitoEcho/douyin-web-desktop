@@ -164,3 +164,16 @@ test('onlyResolution: login-gated target is skipped once, never clicked; free ta
   assert.equal(env.obj.notificationManager.messages.length, 1);
   assert.equal(free.queries, 1);
 });
+
+test('onlyResolution: target absent from mounted options skips once and never clicks lower tiers', () => {
+  const env = createEnv({ auto: false, only: true, target: '4K' });
+  const dom = makeOptions([['高清 1080P', { selected: true }], ['高清 720P']]);
+  assert.equal(env.obj.checkResolution(dom.container), true);
+  assert.equal(dom.opts[0].clicks, 0);
+  assert.equal(dom.opts[1].clicks, 0);
+  assert.equal(env.obj.videoController.skips.length, 1, 'mounted menu without target must skip the video');
+  assert.equal(env.obj.resolutionAttempted, true);
+  for (let i = 0; i < 50; i++) assert.equal(env.obj.checkResolution(dom.container), false);
+  assert.equal(env.obj.videoController.skips.length, 1, 'terminal state must not skip twice');
+  assert.equal(dom.queries, 1);
+});

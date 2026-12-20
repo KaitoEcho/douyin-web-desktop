@@ -497,8 +497,79 @@
     }, r2);
     panel.appendChild(r2);
 
+    var r3 = document.createElement('div');
+    r3.style.cssText = 'display:flex;gap:6px;margin-top:6px';
+    mkBtn('截取当前画面（复制 PNG）', false, function () { captureCurrentFrame(); }, r3);
+    panel.appendChild(r3);
+
     document.body.appendChild(panel);
     return panel;
+  }
+
+  function findCaptureVideo() {
+    if (snap && snap.bestEl && snap.bestEl.isConnected) return snap.bestEl;
+    var r = resolveCurrent();
+    if (r.bestEl && r.bestEl.isConnected) return r.bestEl;
+    var vids = document.querySelectorAll('video');
+    var best = null, bestScore = -1;
+    for (var i = 0; i < vids.length; i++) {
+      var v = vids[i];
+      if (!v.isConnected || v.readyState < 2 || !(v.videoWidth > 0 && v.videoHeight > 0)) continue;
+      var score = area(v) + (!v.paused && !v.ended ? 5e5 : 0);
+      if (score > bestScore) { bestScore = score; best = v; }
+    }
+    return best;
+  }
+
+  function downloadBlobFallback(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+  }
+
+  function captureCurrentFrame() {
+    var v = findCaptureVideo();
+    if (!v || v.readyState < 2 || !(v.videoWidth > 0 && v.videoHeight > 0)) {
+      toast('当前视频画面未就绪');
+      return;
+    }
+    var canvas = document.createElement('canvas');
+    canvas.width = v.videoWidth;
+    canvas.height = v.videoHeight;
+    var ctx = canvas.getContext('2d');
+    if (!ctx) { toast('无法创建画布上下文'); return; }
+    try {
+      ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+    } catch (e) {
+      toast('截图失败：' + (e && e.name === 'SecurityError' ? '视频跨域受限（CORS）' : (e && e.message) || '未知错误'), 3200);
+      return;
+    }
+    var awemeId = (snap && snap.aweme_id) || 'frame';
+    var filename = 'douyin_' + awemeId + '_' + Math.floor(v.currentTime || 0) + 's.png';
+    try {
+      canvas.toBlob(function (blob) {
+        if (!blob) { toast('生成 PNG 失败'); return; }
+        close();
+        if (navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof window.ClipboardItem === 'function') {
+          navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]).then(function () {
+            toast('已复制当前画面 PNG 到剪贴板（' + canvas.width + 'x' + canvas.height + '）');
+          }).catch(function () {
+            downloadBlobFallback(blob, filename);
+            toast('剪贴板写入受限，已下载 PNG：' + filename, 3000);
+          });
+        } else {
+          downloadBlobFallback(blob, filename);
+          toast('已下载 PNG：' + filename, 3000);
+        }
+      }, 'image/png');
+    } catch (err) {
+      toast('截图失败：' + (err && err.name === 'SecurityError' ? '视频跨域或 DRM 受限' : (err && err.message) || '未知错误'), 3200);
+    }
   }
 
   var retryTimer = null;
@@ -539,6 +610,9 @@
     btn = document.createElement('div');
     btn.textContent = '\u2B07';
     btn.title = '保存当前作品（可选择内容）';
+    btn.setAttribute('role', 'button');
+    btn.setAttribute('aria-label', '保存当前作品或截取画面');
+    btn.tabIndex = 0;
     btn.style.cssText = 'position:fixed;right:var(--dwd-float-right, 16px);bottom:150px;width:34px;height:34px;line-height:32px;text-align:center;' +
       'font-size:18px;color:#fff;background:rgba(30,30,30,.75);border-radius:50%;cursor:pointer;' +
       'z-index:2147483646;user-select:none;font-family:system-ui;box-shadow:0 2px 10px rgba(0,0,0,.4);' +
@@ -549,6 +623,12 @@
       e.preventDefault(); e.stopPropagation();
       if (panel && panel.style.display === 'block') { close(); return; }
       openPanel();
+    });
+    btn.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault(); e.stopPropagation();
+        btn.click();
+      }
     });
     document.body.appendChild(btn);
 

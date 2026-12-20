@@ -80,9 +80,10 @@
 
   function notifyOrientation(video) {
     try {
-      var w = video && video.videoWidth || 0;
-      var h = video && video.videoHeight || 0;
-      var portrait = w > 0 && h > 0 && h > w;
+      var w = (video && video.videoWidth) || 0;
+      var h = (video && video.videoHeight) || 0;
+      if (!(w > 0 && h > 0)) return;
+      var portrait = h > w;
       if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
         window.chrome.webview.postMessage(JSON.stringify({ type: 'pipOrientation', payload: { portrait: portrait, width: w, height: h } }));
       }

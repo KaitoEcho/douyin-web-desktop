@@ -894,11 +894,15 @@ button { -webkit-tap-highlight-color: transparent; }
 
   function $(id) { return shadow.querySelector('#' + id); }
 
+  var HOST_Z_FAB = '2147483645';
+  var HOST_Z_OPEN = '2147483647';
+  var globalListenersBound = false;
+
   function ensureUI() {
     if (host && document.documentElement.contains(host)) return;
     host = document.createElement('div');
     host.id = 'dq-emoji-manager-host';
-    host.style.cssText = 'all:initial;position:fixed;left:0;top:0;width:0;height:0;z-index:2147483000;';
+    host.style.cssText = 'all:initial;position:fixed;left:0;top:0;width:0;height:0;z-index:' + HOST_Z_FAB + ';';
     (document.body || document.documentElement).appendChild(host);
     shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = '<style>' + CSS + '</style>' + HTML;
@@ -961,8 +965,17 @@ button { -webkit-tap-highlight-color: transparent; }
     });
     fabWinW = window.innerWidth;
     fabWinH = window.innerHeight;
-    window.addEventListener('resize', onFabResize, { passive: true });
-    document.addEventListener('mousemove', onFabMouseMove, { capture: true, passive: true });
+    if (!globalListenersBound) {
+      globalListenersBound = true;
+      window.addEventListener('resize', onFabResize, { passive: true });
+      document.addEventListener('mousemove', onFabMouseMove, { capture: true, passive: true });
+      window.addEventListener('dragend', onGridDragEnd, true);
+      window.addEventListener('keydown', onKeyDown, true);
+      window.addEventListener('blur', onWindowBlur, false);
+      window.addEventListener('dwd-popup-open', function (ev) {
+        if (state.open && (!ev.detail || ev.detail !== 'emoji')) closeManager();
+      });
+    }
 
     els.close.addEventListener('click', closeManager);
     els.refresh.addEventListener('click', function () { loadItems(); });
@@ -1025,8 +1038,11 @@ button { -webkit-tap-highlight-color: transparent; }
     els.body.addEventListener('pointerdown', onGridPointerDown);
     els.body.addEventListener('dragstart', onGridDragStart);
     els.body.addEventListener('dragend', onGridDragEnd);
-    window.addEventListener('dragend', onGridDragEnd, true);
 
+    if (resizeObs) {
+      try { resizeObs.disconnect(); } catch (e) {}
+      resizeObs = null;
+    }
     if (window.ResizeObserver) {
       resizeObs = new ResizeObserver(function () {
         if (!state.open) return;
@@ -1034,9 +1050,6 @@ button { -webkit-tap-highlight-color: transparent; }
       });
       resizeObs.observe(els.body);
     }
-
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('blur', onWindowBlur, false);
   }
 
   // ---------------------------------------------------------------------------
@@ -1188,7 +1201,9 @@ button { -webkit-tap-highlight-color: transparent; }
 
   function openManager() {
     ensureUI();
+    window.dispatchEvent(new CustomEvent('dwd-popup-open', { detail: 'emoji' }));
     state.open = true;
+    if (host) host.style.zIndex = HOST_Z_OPEN;
     els.overlay.classList.remove('hidden');
     if (fabBtnTimer) { clearTimeout(fabBtnTimer); fabBtnTimer = 0; }
     els.fab.classList.remove('show');
@@ -1212,7 +1227,9 @@ button { -webkit-tap-highlight-color: transparent; }
     closeLightbox();
     closeDialog();
     state.open = false;
+    if (host) host.style.zIndex = HOST_Z_FAB;
     if (els.overlay) els.overlay.classList.add('hidden');
+    clearMounted();
     if (els.fab) {
       els.fab.classList.remove('hidden');
       if (fabLastInside) els.fab.classList.add('show');
@@ -1255,7 +1272,7 @@ button { -webkit-tap-highlight-color: transparent; }
       return;
     }
     if ((e.key === 'Delete' || e.key === 'Backspace') && !typing && els.lightbox.classList.contains('hidden')) {
-      if (state.selected.size > 0 && !state.deleting) {
+      if (state.selected.size > 0 && !state.deleting && !state.downloading && !state.loading) {
         e.preventDefault();
         e.stopPropagation();
         showDeleteSelectedDialog();
@@ -1436,14 +1453,23 @@ button { -webkit-tap-highlight-color: transparent; }
   // Virtual grid (DOM recycling, fixed-stride math)
   // ---------------------------------------------------------------------------
 
+  function releaseCardMedia(co) {
+    if (!co) return;
+    cancelCardLoad(co);
+    co.src = '';
+    co.wantUrl = '';
+    co.id = null;
+    if (co.img) {
+      try { co.img.removeAttribute('src'); } catch (e) {}
+    }
+    co.el.classList.remove('sel', 'removing', 'broken', 'lifting');
+    if (co.el.parentNode) co.el.parentNode.removeChild(co.el);
+    if (pool.length < GRID.maxPool) pool.push(co);
+  }
+
   function clearMounted() {
     mounted.forEach(function (co) {
-      cancelCardLoad(co);
-      co.src = '';
-      co.id = null;
-      co.el.classList.remove('sel', 'removing', 'broken', 'lifting');
-      if (co.el.parentNode) co.el.parentNode.removeChild(co.el);
-      if (pool.length < GRID.maxPool) pool.push(co);
+      releaseCardMedia(co);
     });
     mounted.clear();
     imgQueueVisible = [];
@@ -1589,12 +1615,7 @@ button { -webkit-tap-highlight-color: transparent; }
     var co = mounted.get(idx);
     if (!co) return;
     mounted.delete(idx);
-    cancelCardLoad(co);
-    co.src = '';
-    co.id = null;
-    co.el.classList.remove('sel', 'removing', 'broken', 'lifting');
-    if (co.el.parentNode) co.el.parentNode.removeChild(co.el);
-    if (pool.length < GRID.maxPool) pool.push(co);
+    releaseCardMedia(co);
   }
 
   function assignCard(co, idx, highPriority) {
@@ -1789,6 +1810,7 @@ button { -webkit-tap-highlight-color: transparent; }
     els.pickApply.disabled = state.items.length === 0 || busy;
     els.pickInput.disabled = busy;
     els.lbDownload.disabled = busy;
+    if (els.lbDelete) els.lbDelete.disabled = busy;
     updateStats();
     updateRefreshSpin();
   }
@@ -2093,7 +2115,7 @@ button { -webkit-tap-highlight-color: transparent; }
     }
     if (drag.dirty) {
       drag.dirty = false;
-      updateDragSelection();
+      updateDragSelection(br);
     }
     drag.raf = requestAnimationFrame(dragTick);
   }
@@ -2122,9 +2144,9 @@ button { -webkit-tap-highlight-color: transparent; }
     return ids;
   }
 
-  function updateDragSelection() {
+  function updateDragSelection(cachedRect) {
     if (!drag || !drag.active) return;
-    var br = els.body.getBoundingClientRect();
+    var br = cachedRect || els.body.getBoundingClientRect();
     var sc = els.body.scrollTop;
     if (drag.startCX === null || drag.startCX === undefined) {
       drag.startCX = drag.startX - br.left;
@@ -2335,7 +2357,7 @@ button { -webkit-tap-highlight-color: transparent; }
     var ctx = canvas.getContext('2d', { willReadFrequently: true });
     writeGifFrameFromCanvas(gif, ctx, canvas.width, canvas.height, 100);
     gif.finish();
-    return new Blob([gif.bytes()], { type: 'image/gif' });
+    return new Blob([typeof gif.bytesView === 'function' ? gif.bytesView() : gif.bytes()], { type: 'image/gif' });
   }
 
   async function encodeGifFromDecoder(dec) {
@@ -2358,7 +2380,7 @@ button { -webkit-tap-highlight-color: transparent; }
           w = fw;
           h = fh;
           if (!w || !h) throw new Error('图片尺寸异常');
-          if (dec.animated && Math.max(w, h) > GIF_MAX_SIDE) {
+          if (Math.max(w, h) > GIF_MAX_SIDE) {
             var sc = GIF_MAX_SIDE / Math.max(w, h);
             w = Math.max(1, Math.round(w * sc));
             h = Math.max(1, Math.round(h * sc));
@@ -2379,7 +2401,7 @@ button { -webkit-tap-highlight-color: transparent; }
       if (i > 0 && i % 6 === 0) await sleep(0);
     }
     gif.finish();
-    return new Blob([gif.bytes()], { type: 'image/gif' });
+    return new Blob([typeof gif.bytesView === 'function' ? gif.bytesView() : gif.bytes()], { type: 'image/gif' });
   }
 
   async function encodeStillFromDecoder(dec, target) {
@@ -2667,7 +2689,7 @@ button { -webkit-tap-highlight-color: transparent; }
     });
     if (item.primaryUrl && urls.indexOf(item.primaryUrl) === -1) urls.unshift(item.primaryUrl);
     if (!urls.length) throw new Error('缺少表情图片地址');
-    var attempts = [fetchBlobDirect, fetchBlobXhr, gmFetchBlob, dyHttpBlob];
+    var attempts = [fetchBlobDirect, fetchBlobXhr, typeof window.__dyHttp === 'function' ? dyHttpBlob : gmFetchBlob];
     var lastErr = null;
     for (var a = 0; a < attempts.length; a++) {
       for (var u = 0; u < urls.length; u++) {
@@ -3258,7 +3280,7 @@ button { -webkit-tap-highlight-color: transparent; }
   // ---------------------------------------------------------------------------
 
   function showDeleteSelectedDialog() {
-    if (state.deleting || state.loading) return;
+    if (state.deleting || state.downloading || state.loading) return;
     var list = state.items.filter(function (it) { return state.selected.has(it.idStr); });
     if (!list.length) {
       toast('请先勾选要删除的表情', 'error');
@@ -3322,7 +3344,7 @@ button { -webkit-tap-highlight-color: transparent; }
   }
 
   async function runDelete(list) {
-    if (state.deleting || !list.length) return;
+    if (state.deleting || state.downloading || state.loading || !list.length) return;
     state.deleting = true;
     var d = { stop: false, total: list.length, done: 0, ok: 0, fail: 0, failed: [], verified: false };
     currentDelete = d;
@@ -3376,6 +3398,9 @@ button { -webkit-tap-highlight-color: transparent; }
       var keepSel = new Set();
       state.selected.forEach(function (id) { if (freshSet.has(id)) keepSel.add(id); });
       state.selected = keepSel;
+      if (typeof fileCache !== 'undefined' && fileCache && typeof fileCache.forEach === 'function') {
+        fileCache.forEach(function (_, id) { if (!freshSet.has(id)) fileCache.delete(id); });
+      }
     } catch (verifyErr) {
       d.verified = false;
       console.error('[DouyinEmojiManager] verify failed:', verifyErr && verifyErr.message);

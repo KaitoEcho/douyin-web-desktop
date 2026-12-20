@@ -418,10 +418,18 @@ export function createLiveSkipEnv(userscript, options = {}) {
     if (liveCard._adIndicator && selector.includes('30 16')) return liveCard._adIndicator;
     return originalCardQuerySelector(selector);
   };
+  const liveElements = options.liveElements ?? [liveSpan];
+  const originalCardQuerySelectorAll = liveCard.querySelectorAll.bind(liveCard);
+  liveCard.querySelectorAll = (selector) => {
+    if (selector === 'div,span') {
+      return liveElements.filter((el) => el.closest && el.closest("[data-e2e='feed-live']") === liveCard);
+    }
+    return originalCardQuerySelectorAll(selector);
+  };
   liveSpan.closest = (selector) => (selector === "[data-e2e='feed-live']" ? liveCard : null);
   const liveCardList = options.liveCardElements ?? [liveCard];
   document.querySelectorAll = (selector) => {
-    if (selector === 'div,span') return options.liveElements ?? [liveSpan];
+    if (selector === 'div,span') return liveElements;
     if (selector === "[data-e2e='feed-live']") return liveCardList;
     return [];
   };

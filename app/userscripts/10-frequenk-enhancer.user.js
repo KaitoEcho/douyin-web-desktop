@@ -824,7 +824,14 @@
         data: body,
         anonymous: true,
         timeout: 6e4,
-        onload: (res) => resolve(new Response(res.responseText, { status: res.status })),
+        onload: (res) => {
+          const status = Number(res && res.status);
+          if (!Number.isInteger(status) || status < 200 || status > 599) {
+            reject(new Error(`\u65E0\u6CD5\u8FDE\u63A5 ${url.origin}\uFF08\u72B6\u6001\u7801 ${status || 0}\uFF09`));
+            return;
+          }
+          resolve(new Response(res.responseText, { status }));
+        },
         onerror: () => reject(new Error(`\u65E0\u6CD5\u8FDE\u63A5 ${url.origin}\uFF0C\u8BF7\u68C0\u67E5\u670D\u52A1\u548C\u6CB9\u7334\u8BBF\u95EE\u6743\u9650`)),
         ontimeout: () => reject(new Error("AI \u8BF7\u6C42\u8D85\u65F6\uFF0860 \u79D2\uFF09"))
       });
@@ -1067,8 +1074,16 @@
     }
     loadAiProviders() {
       const saved = settingsStorage.getItem("douyin_ai_providers");
-      if (saved !== null)
-        return JSON.parse(saved);
+      if (saved !== null) {
+        try {
+          const parsed = JSON.parse(saved);
+          if (parsed && Array.isArray(parsed.providers) && parsed.providers.length > 0) {
+            return parsed;
+          }
+        } catch (e) {
+          console.warn("[DouyinEnhancer] corrupted douyin_ai_providers, falling back to presets");
+        }
+      }
       const settings = {
         activeProviderId: settingsStorage.getItem("douyin_ai_provider") || "ollama",
         providers: [
@@ -1430,8 +1445,8 @@
     }
     startSkipCheck(urlBefore) {
       this.skipCheckInterval = setInterval(() => {
-        // PiP 滚轮切换期间暂停已经排队的自动跳过重试，避免与 23 号脚本并发点击。
-        if (window.__DWD_PIP_SWITCHING__) return;
+        // PiP 滚轮切换期间或页面隐藏时暂停已排队的自动跳过重试，避免并发点击或后台空转。
+        if (window.__DWD_PIP_SWITCHING__ || document.hidden) return;
         if (this.skipAttemptCount >= 5) {
           this.notificationManager.showMessage("\u26A0\uFE0F \u8DF3\u8FC7\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u64CD\u4F5C");
           this.clearSkipCheck();
@@ -1851,22 +1866,38 @@
                 </div>
             `;
       document.body.appendChild(dialog);
+      let closeDialogListener = null;
+      const cleanup = () => {
+        if (closeDialogListener) {
+          document.removeEventListener("click", closeDialogListener);
+          closeDialogListener = null;
+        }
+      };
       dialog.querySelector(".dialog-confirm").addEventListener("click", () => {
-        if (onSave())
+        if (onSave()) {
+          cleanup();
           dialog.remove();
+        }
       });
       dialog.querySelector(".dialog-cancel").addEventListener("click", () => {
+        cleanup();
         dialog.remove();
         if (onCancel)
           onCancel();
       });
       setTimeout(() => {
-        document.addEventListener("click", function closeDialog(e) {
-          if (!dialog.contains(e.target)) {
-            dialog.remove();
-            document.removeEventListener("click", closeDialog);
+        if (!dialog.isConnected) return;
+        closeDialogListener = (e) => {
+          if (!dialog.isConnected) {
+            cleanup();
+            return;
           }
-        });
+          if (!dialog.contains(e.target)) {
+            cleanup();
+            dialog.remove();
+          }
+        };
+        document.addEventListener("click", closeDialogListener);
       }, 100);
       return dialog;
     }
@@ -3100,6 +3131,8 @@
         this.notificationManager.showMessage("\u{1F6AB} \u5185\u5BB9\u5C4F\u853D: \u8BBE\u7F6E\u5DF2\u66F4\u65B0");
         return true;
       });
+      if (!dialog)
+        return;
       dialog.style.maxHeight = "85vh";
       dialog.style.overflowY = "auto";
       dialog.style.boxSizing = "border-box";
@@ -3371,11 +3404,15 @@
       this.resolutionSkipped = false;
       this.resolutionAttempted = false;
       this.officialContentHandled = false;
+      this.adHandled = false;
+      this.blockHandled = false;
     }
     reset() {
       this.resolutionSkipped = false;
       this.resolutionAttempted = false;
       this.officialContentHandled = false;
+      this.adHandled = false;
+      this.blockHandled = false;
     }
     checkOfficialContent(container) {
       if (this.officialContentHandled)
@@ -3398,10 +3435,13 @@
       return true;
     }
     checkAd(container) {
+      if (this.adHandled)
+        return true;
       if (!this.config.isEnabled("skipAd"))
         return false;
       const adIndicator = container.querySelector(SELECTORS.adIndicator);
       if (adIndicator) {
+        this.adHandled = true;
         this.videoController.skip("\u23ED\uFE0F \u81EA\u52A8\u8DF3\u8FC7: \u5E7F\u544A\u89C6\u9891");
         if (this.statsTracker) {
           this.statsTracker.inc("skipAdCount", 1);
@@ -3411,6 +3451,8 @@
       return false;
     }
     checkBlockedAccount(container) {
+      if (this.blockHandled)
+        return true;
       if (!this.config.isEnabled("blockKeywords"))
         return false;
       const blockConfig = this.config.get("blockKeywords");
@@ -3456,6 +3498,7 @@
         }
       }
       if (matchedKeyword) {
+        this.blockHandled = true;
         if (this.statsTracker) {
           this.statsTracker.inc("blockKeywordCount", 1);
         }
@@ -3487,9 +3530,9 @@
       for (const element of container.querySelectorAll(SELECTORS.resolutionOptions)) {
         const text = element.textContent.trim().toUpperCase();
         if (onlyResolution) {
+          sawOption = true;
           if (!text.includes(targetResolution))
             continue;
-          sawOption = true;
           if (!this.isResolutionLocked(element, text)) {
             target = { element };
             break;
@@ -3506,6 +3549,9 @@
       }
       if (onlyResolution) {
         if (!target) {
+          // Wait until clarity options mount so an ordinary video is not skipped before DOM settles.
+          if (!sawOption)
+            return false;
           if (!this.resolutionSkipped) {
             this.videoController.skip(`\u{1F4FA} \u5206\u8FA8\u7387\u7B5B\u9009\uFF1A\u975E ${targetResolution} \u5206\u8FA8\u7387`);
             this.resolutionSkipped = true;
@@ -4129,7 +4175,7 @@
       document.head.appendChild(style);
     }
     liveSkipSignature(container) {
-      const text = String(container.innerText || container.textContent || "").replace(/\s+/g, " ").replace(/\d[\d.,+万亿]*/g, "#").trim();
+      const text = String(container.textContent || container.innerText || "").replace(/\s+/g, " ").replace(/\d[\d.,+万亿]*/g, "#").trim();
       const media = Array.from(container.querySelectorAll("img,video")).map((el) => el.currentSrc || el.src || el.getAttribute("poster") || "").filter(Boolean).join("|");
       const links = Array.from(container.querySelectorAll("a[href]")).map((el) => el.getAttribute("href") || "").filter(Boolean).join("|");
       return text + "||" + media + "||" + links;
@@ -4192,11 +4238,18 @@
       this.statsTracker.maybeRollOver().catch(() => {
       });
       this.uiManager.insertButtons();
-      // The full-page text scan can only yield a live card that already passes the
-      // substantial-visibility gate. On ordinary videos, skip that scan entirely.
+      // Scope text search to substantially visible live cards instead of the whole document.
       let liveContainer = null;
-      if (Array.from(document.querySelectorAll(SELECTORS.liveCard)).some((el) => isElementSubstantiallyInViewport(el))) {
-        const elementsWithText = Array.from(document.querySelectorAll("div,span")).filter((el) => el.textContent.includes("\u8FDB\u5165\u76F4\u64AD\u95F4"));
+      const visibleLiveCards = Array.from(document.querySelectorAll(SELECTORS.liveCard)).filter((el) => isElementSubstantiallyInViewport(el));
+      if (visibleLiveCards.length > 0) {
+        const elementsWithText = [];
+        for (const card of visibleLiveCards) {
+          for (const el of card.querySelectorAll("div,span")) {
+            if (el.textContent.includes("\u8FDB\u5165\u76F4\u64AD\u95F4")) {
+              elementsWithText.push(el);
+            }
+          }
+        }
         const innermostElements = elementsWithText.filter((el) => {
           return !elementsWithText.some((otherEl) => el !== otherEl && el.contains(otherEl));
         });
@@ -4207,6 +4260,7 @@
         if (liveContainer !== this.currentLiveContainer) {
           this.currentLiveContainer = liveContainer;
           this.isCurrentlySkipping = false;
+          this.strategies.adHandled = false;
         }
         this.lastVideoUrl = "\u76F4\u64AD";
         if (this.config.isEnabled("skipLive")) {
@@ -4396,12 +4450,22 @@
       this.isAutoHighResEnabled = true;
       this.lastTriggerAttemptAt = 0;
       this.autoApplyReadyAt = Date.now() + APPLY_DELAY_MS;
+      let savedLiveDefaults = {};
+      try {
+        const raw = settingsStorage.getItem(LIVE_DEFAULTS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) savedLiveDefaults = parsed;
+        }
+      } catch (e) {
+        console.warn("[LiveEnhancer] corrupted live defaults, using built-in defaults");
+      }
       this.purificationDefaults = {
         danmaku: true,
         giftDanmaku: true,
         lotteryDanmaku: true,
         giftEffects: true,
-        ...JSON.parse(settingsStorage.getItem(LIVE_DEFAULTS_KEY) || "{}")
+        ...savedLiveDefaults
       };
       this.roomKey = "";
       this.appliedDefaults = /* @__PURE__ */ new Set();
@@ -4775,9 +4839,10 @@
         return container.querySelector('[data-e2e="effect-switch"] > div');
       }
       const label = Array.from(container.querySelectorAll("span")).find((node) => node.textContent === option.nativeLabel);
-      return label == null ? void 0 : label.nextElementSibling.firstElementChild;
+      return label && label.nextElementSibling ? label.nextElementSibling.firstElementChild : void 0;
     }
     isPurificationToggleEnabled(toggle) {
+      if (!toggle || !toggle.firstElementChild) return false;
       const knobStyle = getComputedStyle(toggle.firstElementChild);
       return new DOMMatrixReadOnly(knobStyle.transform).m41 > 0;
     }
@@ -4883,7 +4948,7 @@
             mode: speed.mode === "random" ? "random" : "fixed",
             seconds: Number(speed.seconds) || 6,
             minSeconds: Number(speed.minSeconds) || 5,
-            maxSeconds: Number(speed.maxSeconds) || 8
+            maxSeconds: Number(speed.maxSeconds) || 10
           },
           aiPreference: {
             content: String(ai.content || ""),
@@ -4947,7 +5012,7 @@
         config.saveSpeedModeType(mode);
         if (mode === "random") {
           let min = clamp(data.minSeconds, 5);
-          let max = clamp(data.maxSeconds, 8);
+          let max = clamp(data.maxSeconds, 10);
           if (min > max) [min, max] = [max, min];
           config.saveSpeedModeRange(min, max);
         } else {
@@ -4965,17 +5030,19 @@
       if (!enhancer || !data || !Array.isArray(data.providers)) return false;
       try {
         const content = String(data.content || "").trim();
-        if (!content) return false;
         const providers = data.providers.map((provider) => ({
           ...provider,
           id: String(provider && provider.id || "").trim(),
           name: String(provider && provider.name || "").trim(),
           baseUrl: String(provider && provider.baseUrl || "").trim().replace(/\/+$/, ""),
           model: String(provider && provider.model || "").trim(),
-          apiKey: String(provider && provider.apiKey || "")
+          apiKey: String(provider && provider.apiKey || "").trim()
         }));
         if (!providers.length) return false;
-        if (!providers.every((provider) => provider.id && provider.name && provider.model && /^https?:\/\//i.test(provider.baseUrl) && URL.canParse(provider.baseUrl))) return false;
+        if (!providers.every((provider) => {
+          if (!provider.id) return false;
+          try { validateProvider(provider); return true; } catch (e) { return false; }
+        })) return false;
         if (!providers.some((provider) => provider.id === data.activeProviderId)) return false;
         const config = enhancer.config;
         config.saveAiProviders(providers, data.activeProviderId);

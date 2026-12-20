@@ -47,9 +47,15 @@
       }).then(function (res) {
         if (aborted) return;
         if (rt === 'blob' || rt === 'arraybuffer') {
-          var bin = atob(res.base64 || '');
-          var u8 = new Uint8Array(bin.length);
-          for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+          var u8;
+          try {
+            var bin = atob(res.base64 || '');
+            u8 = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+          } catch (decodeErr) {
+            if (o.onerror) o.onerror(decodeErr);
+            return;
+          }
           var out = rt === 'blob'
             ? new Blob([u8], res.contentType ? { type: res.contentType } : undefined)
             : u8.buffer;
@@ -57,25 +63,53 @@
         } else {
           if (o.onload) o.onload({ status: res.status || 200, statusText: res.statusText || '', responseText: res.responseText || '', response: res.responseText || '', finalUrl: res.finalUrl || o.url });
         }
-      }).catch(function (e) { if (!aborted && o.onerror) o.onerror(e); });
+      }).catch(function (e) {
+        if (aborted) return;
+        var msg = String((e && e.message) || e || '');
+        if (/timed?\s*out/i.test(msg) && typeof o.ontimeout === 'function') o.ontimeout(e);
+        else if (o.onerror) o.onerror(e);
+      });
       return ctl;
     }
     var opts = { method: o.method || 'GET', headers: o.headers || {} };
     if (o.data) opts.body = o.data;
+    var ac = typeof AbortController === 'function' ? new AbortController() : null;
+    if (ac) {
+      opts.signal = ac.signal;
+      var origAbort = ctl.abort;
+      ctl.abort = function () { origAbort(); try { ac.abort(); } catch (e) {} };
+    }
+    var timedOut = false;
+    var timeoutId = 0;
+    if (o.timeout > 0 && ac) {
+      timeoutId = setTimeout(function () {
+        timedOut = true;
+        try { ac.abort(); } catch (e) {}
+      }, o.timeout);
+    }
+    function clearReqTimeout() { if (timeoutId) { clearTimeout(timeoutId); timeoutId = 0; } }
+    function handleFetchErr(e) {
+      clearReqTimeout();
+      if (aborted) return;
+      if (timedOut && typeof o.ontimeout === 'function') o.ontimeout(e);
+      else if (o.onerror) o.onerror(e);
+    }
     if (o.responseType === 'blob') {
       fetch(o.url, opts).then(function (r) {
         return r.blob().then(function (b) { return { r: r, b: b }; });
       }).then(function (x) {
+        clearReqTimeout();
         if (!aborted && o.onload) o.onload({ status: x.r.status, statusText: x.r.statusText, response: x.b, responseText: '', finalUrl: x.r.url || o.url });
-      }).catch(function (e) { if (!aborted && o.onerror) o.onerror(e); });
+      }).catch(handleFetchErr);
     } else {
       fetch(o.url, opts)
         .then(function (r) { return r.text().then(function (t) { return { r: r, t: t }; }); })
         .then(function (x) {
+          clearReqTimeout();
           if (aborted) return;
           if (o.onload) o.onload({ status: x.r.status, statusText: x.r.statusText, responseText: x.t, response: x.t, finalUrl: x.r.url });
         })
-        .catch(function (e) { if (!aborted && o.onerror) o.onerror(e); });
+        .catch(handleFetchErr);
     }
     return ctl;
   }
@@ -107,6 +141,7 @@
     var lastW = -1, lastH = -1;
     var nativeMovingUntil = 0, motionTimer = 0, syncFrame = 0;
     var observedNodes = [];
+    var observedAsides = typeof WeakSet === 'function' ? new WeakSet() : null;
     var shiftedGrid = null;
     var modalUiTimer = 0;
     var lastModalBar = null;
@@ -136,21 +171,6 @@
         if (!v.paused && !v.ended) score += 1e9;
         if (v.closest && v.closest("[data-e2e='feed-active-video']")) score += 1e8;
         if (score > bestScore) { bestScore = score; best = r; }
-      }
-      return best;
-    }
-    function activePlayingVideo(vw, vh) {
-      var vids = document.querySelectorAll('video');
-      var best = null, bestScore = -Infinity;
-      for (var i = 0; i < vids.length; i++) {
-        var v = vids[i];
-        if (!styleVisible(v) || v.readyState < 1) continue;
-        var r = v.getBoundingClientRect();
-        if (clippedRatio(r, vw, vh) < 0.5) continue;
-        var score = r.width * r.height;
-        if (!v.paused && !v.ended) score += 1e9;
-        if (v.closest && v.closest("[data-e2e='feed-active-video']")) score += 1e8;
-        if (score > bestScore) { bestScore = score; best = v; }
       }
       return best;
     }
@@ -189,12 +209,14 @@
       var contentRight = leftGrid ? leftGrid.getBoundingClientRect().left : 0;
       var hasLeftContent = false;
       if (leftGrid) {
+        var rowTop = rect.top - 16;
+        var rowBottom = rect.bottom + 16;
         var nodes = leftGrid.querySelectorAll('*');
         for (var n = 0; n < nodes.length; n++) {
           var el = nodes[n];
           if (!styleVisible(el)) continue;
           var er = el.getBoundingClientRect();
-          if (er.width > 4 && er.height > 4 && er.top >= 940 && er.top < 990 && er.right < rect.left + 1) {
+          if (er.width > 4 && er.height > 4 && er.top >= rowTop && er.bottom <= rowBottom && er.right < rect.left + 1) {
             hasLeftContent = true;
             if (er.right > contentRight) contentRight = er.right;
           }
@@ -325,7 +347,7 @@
         } else {
           score = Math.abs((c.left + c.width / 2) - vw / 2) + Math.abs((c.top + c.height / 2) - vh / 2);
         }
-        if (score < bestScore) { bestScore = score; best = c; }
+        if (score < bestScore) { bestScore = score; best = candidates[k]; }
       }
       return best;
     }
@@ -533,6 +555,10 @@
       });
       if (window.__DWD_FLOAT_RO__) {
         [].slice.call(document.querySelectorAll('aside')).forEach(function (aside) {
+          if (observedAsides) {
+            if (observedAsides.has(aside)) return;
+            observedAsides.add(aside);
+          }
           window.__DWD_FLOAT_RO__.observe(aside);
         });
       }
@@ -1620,7 +1646,6 @@
 
         ctx.actions.appendChild(makeSubButton('取消', 'dwd-set-btn-secondary', ctx.close));
         ctx.actions.appendChild(makeSubButton('保存', 'dwd-set-btn-primary', function () {
-          if (!content.trim()) { ctx.setMsg('请填写想看的内容。', 'error'); return; }
           if (!providers.length) { ctx.setMsg('请至少保留一个提供商。', 'error'); return; }
           if (!providers.some(function (p) { return p.id === activeId; })) activeId = providers[0].id;
           var payload = { content: content.trim(), autoLike: autoLike, providers: providers, activeProviderId: activeId };
@@ -2067,6 +2092,9 @@
     btn = document.createElement('div');
     btn.textContent = '\u2699';
     btn.title = '功能开关';
+    btn.setAttribute('role', 'button');
+    btn.setAttribute('aria-label', '打开设置面板');
+    btn.tabIndex = 0;
     btn.style.cssText = 'position:fixed;right:calc(var(--dwd-float-right, 16px) + 1px);bottom:102px;width:32px;height:32px;line-height:30px;text-align:center;' +
       'font-size:17px;color:#fff;background:rgba(20,20,20,.72);border-radius:50%;cursor:pointer;' +
       'z-index:2147483647;user-select:none;font-family:system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.35);' +
@@ -2082,6 +2110,14 @@
       panel.style.display = 'flex';
       window.dispatchEvent(new CustomEvent('dwd-popup-open', { detail: 'settings' }));
     });
+    btn.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        btn.click();
+      }
+    });
+    btn.addEventListener('focus', function () { lastInside = true; showBtn(true); });
     btn.addEventListener('mouseenter', function () { lastInside = true; showBtn(true); });
     document.documentElement.appendChild(btn);
 

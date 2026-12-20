@@ -437,11 +437,26 @@ fn write_prefs_locked(data_dir: &Path, prefs: &Prefs) -> Result<(), String> {
     let document = build_flat_document(prefs, top_unknown, data_unknown);
     let json = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
     let tmp = data_dir.join(format!("download-preferences.{}.tmp", std::process::id()));
-    fs::write(&tmp, &json).map_err(|e| e.to_string())?;
-    if let Err(e) = fs::rename(&tmp, &target) {
-        let _ = fs::remove_file(&tmp);
-        fs::write(&target, json).map_err(|e2| format!("{e}; fallback: {e2}"))?;
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+        let _ = f.sync_all();
     }
+    // Retry rename briefly for transient antivirus/indexer locks on Windows
+    // before falling back to direct write.
+    let mut last_err = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        match fs::rename(&tmp, &target) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    let e = last_err.map(|e| e.to_string()).unwrap_or_default();
+    fs::write(&target, json).map_err(|e2| format!("{e}; fallback: {e2}"))?;
     Ok(())
 }
 

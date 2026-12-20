@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 YG
 
+use crate::downloader::{shared_http_client, shared_runtime};
 use crate::prefs;
 use base64::Engine;
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -57,28 +58,28 @@ pub enum Recovery {
     Exit,
 }
 
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .build()
-}
-
 fn fetch_latest_release() -> Result<ReleaseInfo, String> {
     let api = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let resp = agent()
-        .get(&api)
-        .timeout(Duration::from_secs(20))
-        .set("User-Agent", USER_AGENT)
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| format!("检查更新失败：{e}"))?;
-    let status = resp.status();
-    if status != 200 {
-        return Err(format!("检查更新失败：HTTP {status}"));
-    }
-    let v: Value = resp
-        .into_json()
-        .map_err(|e| format!("更新信息解析失败：{e}"))?;
+    let client = shared_http_client().map_err(|e| format!("检查更新失败：{e}"))?;
+    let body = shared_runtime().block_on(async {
+        let resp = client
+            .get(&api)
+            .timeout(Duration::from_secs(20))
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| format!("检查更新失败：{e}"))?;
+        let status = resp.status().as_u16();
+        if status != 200 {
+            return Err(format!("检查更新失败：HTTP {status}"));
+        }
+        resp.text()
+            .await
+            .map_err(|e| format!("更新信息读取失败：{e}"))
+    })?;
+    let v: Value =
+        serde_json::from_str(&body).map_err(|e| format!("更新信息解析失败：{e}"))?;
     let tag = v
         .get("tag_name")
         .and_then(|x| x.as_str())
@@ -245,25 +246,34 @@ pub fn check_update() -> Value {
 }
 
 fn download_bytes(url: &str, expected_size: u64, timeout_secs: u64) -> Result<Vec<u8>, String> {
-    let resp = agent()
-        .get(url)
-        .timeout(Duration::from_secs(timeout_secs))
-        .set("User-Agent", USER_AGENT)
-        .call()
-        .map_err(|e| format!("下载失败：{e}"))?;
-    if resp.status() != 200 {
-        return Err(format!("下载失败：HTTP {}", resp.status()));
-    }
-    let mut data = Vec::with_capacity((expected_size as usize).min(8 * 1024 * 1024));
-    resp.into_reader()
-        .take(MAX_ASSET_BYTES + 1)
-        .read_to_end(&mut data)
-        .map_err(|e| format!("读取更新包失败：{e}"))?;
+    let client = shared_http_client().map_err(|e| format!("下载失败：{e}"))?;
+    let data = shared_runtime().block_on(async {
+        let mut resp = client
+            .get(url)
+            .timeout(Duration::from_secs(timeout_secs))
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .send()
+            .await
+            .map_err(|e| format!("下载失败：{e}"))?;
+        let status = resp.status().as_u16();
+        if status != 200 {
+            return Err(format!("下载失败：HTTP {status}"));
+        }
+        let mut buf = Vec::with_capacity((expected_size as usize).min(8 * 1024 * 1024));
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("读取更新包失败：{e}"))?
+        {
+            if (buf.len() as u64).saturating_add(chunk.len() as u64) > MAX_ASSET_BYTES {
+                return Err("更新包超过大小上限".into());
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        Ok(buf)
+    })?;
     if expected_size > 0 && data.len() as u64 != expected_size {
         return Err("更新包大小与发布信息不一致".into());
-    }
-    if data.len() as u64 > MAX_ASSET_BYTES {
-        return Err("更新包超过大小上限".into());
     }
     Ok(data)
 }
@@ -483,7 +493,7 @@ fn apply_transaction(target: &Path) -> Result<(), String> {
                 } else {
                     backup_file(&dst, &bak)
                         .map_err(|e| format!("备份 {} 失败：{e}", entry.name))?;
-                    if entry.name == "DouyinLaunch.exe" {
+                    if entry.name.eq_ignore_ascii_case("DouyinLaunch.exe") {
                         // 程序本体只做原子 rename；不做可能截断目标 exe 的 copy 回退，
                         // 失败时保留旧 exe 与完整备份。
                         fs::rename(&src, &dst)
@@ -704,7 +714,10 @@ pub fn prepare_update(data_dir: &Path) -> Result<Value, String> {
             });
         }
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        if let Some(pos) = entries.iter().position(|e| e.name == "DouyinLaunch.exe") {
+        if let Some(pos) = entries
+            .iter()
+            .position(|e| e.name.eq_ignore_ascii_case("DouyinLaunch.exe"))
+        {
             let exe = entries.remove(pos);
             entries.push(exe);
         }
@@ -903,9 +916,12 @@ pub fn recover_on_startup(target: &Path, data_dir: &Path) -> Recovery {
     let txn = match load_txn(target) {
         Some(t) => t,
         None => {
-            prefs::log_line(data_dir, "[update] 更新状态文件损坏，已忽略");
-            if !state_path(target).exists() {
+            let backup_dir = dir.join("backup");
+            if !state_path(target).exists() || !backup_dir.exists() {
+                prefs::log_line(data_dir, "[update] 更新状态文件损坏且无备份，已清理残留目录");
                 cleanup_dir(&dir);
+            } else {
+                prefs::log_line(data_dir, "[update] 更新状态文件损坏，已保留备份目录");
             }
             return Recovery::Continue;
         }

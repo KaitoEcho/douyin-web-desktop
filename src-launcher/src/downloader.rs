@@ -41,28 +41,37 @@ const PRODUCTION_POLICY: DownloadPolicy = DownloadPolicy {
     max_attempts: DOWNLOAD_MAX_ATTEMPTS,
 };
 
-static SHARED_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 static DOWNLOAD_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static DOWNLOAD_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
-fn http_agent() -> &'static ureq::Agent {
-    SHARED_AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(15))
-            .build()
-    })
-}
-
-fn download_runtime() -> &'static tokio::runtime::Runtime {
+pub fn shared_runtime() -> &'static tokio::runtime::Runtime {
     DOWNLOAD_RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_io()
             .enable_time()
-            .thread_name("dwd-download-io")
+            .thread_name("dwd-http-io")
             .build()
-            .expect("failed to initialize download runtime")
+            .expect("failed to initialize shared HTTP runtime")
     })
+}
+
+/// Shared pooled HTTP client (respects system proxy) used by updater, GM_xmlhttpRequest,
+/// and the parse API so the binary does not carry a duplicate HTTP/TLS stack.
+pub fn shared_http_client() -> Result<reqwest::Client, String> {
+    if let Some(client) = SHARED_HTTP_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+        .build()
+        .map_err(|e| format!("http client init: {e}"))?;
+    Ok(SHARED_HTTP_CLIENT.get_or_init(|| client).clone())
+}
+
+fn download_runtime() -> &'static tokio::runtime::Runtime {
+    shared_runtime()
 }
 
 fn download_client() -> Result<reqwest::Client, String> {
@@ -186,31 +195,43 @@ fn format_stamp() -> String {
 }
 
 fn parse_once(aweme_id: &str, quality: &str, parse_api: &str) -> Result<Value, String> {
+    let client = shared_http_client()?;
     let body = serde_json::json!({
         "url": format!("https://www.douyin.com/video/{aweme_id}"),
         "sv": "1",
         "client": "ios-shortcut",
         "quality": quality,
     });
+    let payload = serde_json::to_string(&body).map_err(|e| format!("encode json: {e}"))?;
     let mut last_err = String::new();
     for attempt in 0..2 {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(400));
         }
-        let resp = match http_agent()
-            .post(parse_api)
-            .timeout(Duration::from_secs(25))
-            .set("Content-Type", "application/json")
-            .set("User-Agent", UA_IOS)
-            .send_json(body.clone())
-        {
-            Ok(r) => r,
+        let resp_text = shared_runtime().block_on(async {
+            let resp = client
+                .post(parse_api)
+                .timeout(Duration::from_secs(25))
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header(reqwest::header::USER_AGENT, UA_IOS)
+                .body(payload.clone())
+                .send()
+                .await
+                .map_err(|e| format!("parse http: {e}"))?;
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(format!("parse http: status {}", status.as_u16()));
+            }
+            resp.text().await.map_err(|e| format!("read body: {e}"))
+        });
+        let text = match resp_text {
+            Ok(t) => t,
             Err(e) => {
-                last_err = format!("parse http: {e}");
+                last_err = e;
                 continue;
             }
         };
-        let j: Value = match resp.into_json() {
+        let j: Value = match serde_json::from_str(&text) {
             Ok(v) => v,
             Err(e) => {
                 last_err = format!("invalid json: {e}");
