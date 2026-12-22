@@ -494,10 +494,24 @@ fn apply_transaction(target: &Path) -> Result<(), String> {
                     backup_file(&dst, &bak)
                         .map_err(|e| format!("备份 {} 失败：{e}", entry.name))?;
                     if entry.name.eq_ignore_ascii_case("DouyinLaunch.exe") {
-                        // 程序本体只做原子 rename；不做可能截断目标 exe 的 copy 回退，
+                        // 程序本体只做原子 rename（带短暂重试抵御杀软扫描锁）；不做可能截断目标 exe 的 copy 回退，
                         // 失败时保留旧 exe 与完整备份。
-                        fs::rename(&src, &dst)
-                            .map_err(|e| format!("替换 {} 失败：{e}", entry.name))?;
+                        let mut last_err = None;
+                        for attempt in 0..6 {
+                            if attempt > 0 {
+                                std::thread::sleep(Duration::from_millis(200));
+                            }
+                            match fs::rename(&src, &dst) {
+                                Ok(()) => {
+                                    last_err = None;
+                                    break;
+                                }
+                                Err(e) => last_err = Some(e),
+                            }
+                        }
+                        if let Some(e) = last_err {
+                            return Err(format!("替换 {} 失败：{e}", entry.name));
+                        }
                     } else {
                         replace_file(&src, &dst)
                             .map_err(|e| format!("替换 {} 失败：{e}", entry.name))?;
@@ -549,8 +563,7 @@ fn spawn_update_helper(exe_src: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn prefetch_update(data_dir: &Path) -> Result<(), String> {
-    let rel = fetch_latest_release()?;
+fn prefetch_update_for_release(data_dir: &Path, rel: &ReleaseInfo) -> Result<(), String> {
     if !is_newer(&rel.version, env!("CARGO_PKG_VERSION"))? {
         return Err("已是最新版本".into());
     }
@@ -614,7 +627,7 @@ pub fn background_check_and_prefetch(data_dir: &Path) {
         let skipped_this = skipped.as_deref() == Some(rel.version.as_str());
         let mut prefetched = false;
         if newer && signed && !skipped_this {
-            prefetched = prefetch_update(data_dir).is_ok();
+            prefetched = prefetch_update_for_release(data_dir, &rel).is_ok();
         }
         out = json!({
             "ts": now,

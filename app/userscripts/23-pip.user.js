@@ -13,7 +13,8 @@
     insideZone: false,
     switching: false,
     switchToken: 0,
-    lastSwitchAt: 0
+    lastSwitchAt: 0,
+    manualExitAt: 0
   };
   var btnHideTimer = 0;
   var toastTimer = 0;
@@ -33,20 +34,20 @@
     var st = document.createElement('style');
     st.id = CSS_ID;
     st.textContent = [
-      '#dwd-pip-btn {',
+      '#dwd-pip-btn:not(.dwd-dock-item) {',
       '  position: fixed; right: var(--dwd-float-right, 16px); bottom: 294px; width: 34px; height: 34px; padding: 0; margin: 0;',
       '  border: 0; border-radius: 50%; display: none; align-items: center; justify-content: center;',
       '  color: #fff; background: rgba(30,30,30,.78); cursor: pointer; z-index: 2147483646;',
       '  user-select: none; box-shadow: 0 2px 10px rgba(0,0,0,.4); opacity: 0; pointer-events: none;',
       '  transition: background-color .16s, opacity .18s, color .16s, right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease);',
       '}',
-      '#dwd-pip-btn.is-visible { opacity: .9; pointer-events: auto; }',
-      '#dwd-pip-btn:hover, #dwd-pip-btn:focus-visible { background: rgba(254,44,85,.94); opacity: 1; outline: none; }',
-      '#dwd-pip-btn.is-active { background: #fe2c55; box-shadow: 0 0 0 3px rgba(254,44,85,.22), 0 2px 10px rgba(0,0,0,.4); opacity: .9; pointer-events: auto; }',
+      '#dwd-pip-btn:not(.dwd-dock-item).is-visible { opacity: .9; pointer-events: auto; }',
+      '#dwd-pip-btn:not(.dwd-dock-item):hover, #dwd-pip-btn:not(.dwd-dock-item):focus-visible { background: rgba(254,44,85,.94); opacity: 1; outline: none; }',
+      '#dwd-pip-btn:not(.dwd-dock-item).is-active { background: #fe2c55; box-shadow: 0 0 0 3px rgba(254,44,85,.22), 0 2px 10px rgba(0,0,0,.4); opacity: .9; pointer-events: auto; }',
       '#dwd-pip-toast {',
-      '  position: fixed; right: calc(var(--dwd-float-right, 16px) + 46px); bottom: 294px; max-width: 270px; padding: 8px 12px;',
-      '  border-radius: 10px; background: rgba(20,20,22,.94); color: #fff; font: 12px/1.5 "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif;',
-      '  z-index: 2147483647; display: none; box-shadow: 0 8px 24px rgba(0,0,0,.45); pointer-events: none;',
+      '  position: fixed; right: calc(var(--dwd-float-right, 16px) + 52px); bottom: 88px; max-width: 270px; padding: 8px 12px;',
+      '  border-radius: 10px; background: rgba(22,24,35,.94); border: 1px solid rgba(255,255,255,.12); color: #fff; font: 12px/1.5 "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif;',
+      '  z-index: 2147483647; display: none; box-shadow: 0 10px 28px rgba(0,0,0,.48); pointer-events: none;',
       '}',
       'html.dwd-placement-modal #dwd-pip-btn, html.dwd-opening-modal #dwd-pip-btn { display: none !important; }'
     ].join('\n');
@@ -66,6 +67,14 @@
     try {
       if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
         window.chrome.webview.postMessage(JSON.stringify({ type: 'pipState', payload: !!active }));
+      }
+    } catch (e) {}
+  }
+
+  function notifyBackToTab() {
+    try {
+      if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+        window.chrome.webview.postMessage(JSON.stringify({ type: 'pipBackToTab', payload: true }));
       }
     } catch (e) {}
   }
@@ -131,6 +140,15 @@
   function renderButton() {
     if (!ui.btn) return;
     var active = !!document.pictureInPictureElement;
+    if (window.__DWD_DOCK__) {
+      window.__DWD_DOCK__.update('pip', {
+        visible: !!state.enabled,
+        active: active,
+        ariaPressed: active ? 'true' : 'false',
+        tip: active ? '退出画中画' : '画中画（原生置顶小窗）'
+      });
+      return;
+    }
     ui.btn.classList.toggle('is-active', active);
     ui.btn.title = active ? '退出画中画' : '画中画（实验性：原生视频小窗）';
     ui.btn.setAttribute('aria-label', ui.btn.title);
@@ -140,18 +158,20 @@
   function applySettings(next) {
     var wasEnabled = state.enabled;
     state.enabled = !!(next && next.enabled);
-    renderButton();
     if (!ui.btn) return;
     if (!state.enabled) {
       state.switchToken++;
       state.switching = false;
       window.__DWD_PIP_SWITCHING__ = false;
-      ui.btn.style.display = 'none';
-      ui.btn.tabIndex = -1;
-      ui.btn.classList.remove('is-visible', 'is-active');
+      if (!window.__DWD_DOCK__) {
+        ui.btn.style.display = 'none';
+        ui.btn.tabIndex = -1;
+        ui.btn.classList.remove('is-visible', 'is-active');
+      }
       state.insideZone = false;
       if (btnHideTimer) { clearTimeout(btnHideTimer); btnHideTimer = 0; }
       if (document.pictureInPictureElement) {
+        state.manualExitAt = Date.now();
         try { document.exitPictureInPicture().catch(function () {}); } catch (e) {}
       }
       state.video = null;
@@ -159,12 +179,15 @@
       renderButton();
       return;
     }
-    ui.btn.style.display = 'flex';
-    ui.btn.tabIndex = 0;
-    if (!wasEnabled) {
-      showPipButton(true);
-      if (!state.insideZone) showPipButton(false);
+    if (!window.__DWD_DOCK__) {
+      ui.btn.style.display = 'flex';
+      ui.btn.tabIndex = 0;
+      if (!wasEnabled) {
+        showPipButton(true);
+        if (!state.insideZone) showPipButton(false);
+      }
     }
+    renderButton();
   }
 
   function visibleBox(el) {
@@ -191,16 +214,33 @@
     return { area: w * h, width: r.width, height: r.height };
   }
 
-  function pickVideo(exclude, strict) {
+  function isLiveVideo(v) {
+    if (!v) return false;
+    try {
+      if (v.readyState >= 1 && !Number.isFinite(v.duration)) return true;
+      if (v.closest && v.closest("[data-e2e='feed-live'], .xgplayer-live, [class*='live-player'], [class*='LivePlayer']")) return true;
+      var slide = v.closest ? v.closest("[data-e2e='feed-active-video'], .swiper-slide-active, [class*='swiper-slide']") : null;
+      if (slide) {
+        if (slide.querySelector("[data-e2e='feed-live'], .xgplayer-live, a[href*='live.douyin.com']")) return true;
+        var txt = String(slide.textContent || '');
+        if (txt.indexOf('进入直播间') >= 0 || txt.indexOf('点击进入直播间') >= 0 || txt.indexOf('正在直播') >= 0) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function pickVideo(exclude, strict, rejected) {
     var pip = document.pictureInPictureElement;
-    if (pip && pip !== exclude && pip.isConnected) return pip;
+    if (pip && pip !== exclude && pip.isConnected && !isLiveVideo(pip) && !(rejected && rejected.has(pip))) return pip;
     var vids = document.querySelectorAll('video');
     var candidates = [];
     var hidden = !!(document.hidden || document.visibilityState === 'hidden');
     for (var i = 0; i < vids.length; i++) {
       var v = vids[i];
       if (v === exclude) continue;
+      if (rejected && rejected.has(v)) continue;
       if (!v.isConnected || v.ended || v.readyState < 1) continue;
+      if (isLiveVideo(v)) continue;
       var cs = null;
       try { cs = getComputedStyle(v); } catch (e) {}
       if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) continue;
@@ -278,27 +318,44 @@
   }
 
   function visibleLiveCard() {
-    var cards = document.querySelectorAll("[data-e2e='feed-live']");
     var hidden = !!(document.hidden || document.visibilityState === 'hidden');
     var vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
     var vh = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+
+    // 1. Check if the currently active feed container itself holds a live stream.
+    var activeWrap = document.querySelector("[data-e2e='feed-active-video']");
+    if (activeWrap && activeWrap.isConnected) {
+      var av = activeWrap.querySelector('video');
+      if (av && isLiveVideo(av)) return activeWrap;
+      if (activeWrap.querySelector("[data-e2e='feed-live'], .xgplayer-live, a[href*='live.douyin.com']")) return activeWrap;
+    }
+
+    // 2. Check explicit live cards ([data-e2e='feed-live'], .xgplayer-live).
+    var cards = document.querySelectorAll("[data-e2e='feed-live'], .xgplayer-live");
     var best = null, bestDistance = Infinity;
     for (var i = 0; i < cards.length; i++) {
       var el = cards[i];
+      if (!el.isConnected) continue;
       var r = el.getBoundingClientRect();
       if (r.width < 40 || r.height < 40) continue;
-      var text = String(el.innerText || el.textContent || '');
-      if (text.indexOf('进入直播间') < 0 && text.indexOf('直播中') < 0 && text.indexOf('LIVE') < 0) continue;
+      var text = String(el.textContent || '');
+      var hasLiveMarker = el.classList.contains('xgplayer-live') ||
+        text.indexOf('进入直播间') >= 0 || text.indexOf('直播中') >= 0 || text.indexOf('正在直播') >= 0 || text.indexOf('LIVE') >= 0 ||
+        !!(el.querySelector && el.querySelector("a[href*='live.douyin.com']"));
+      if (!hasLiveMarker) continue;
       if (hidden) {
-        // 主窗最小化时站点停止排版：只接受停在信息流顶部的当前卡，忽略离屏预加载/残留卡。
-        if (r.top < -10 || r.top > 140) continue;
+        // Minimized host stops feed layout so active slide may sit offscreen (e.g. top:991).
+        var inActiveSlide = !!(el.closest && el.closest(".swiper-slide-active, [class*='swiper-slide-active'], [data-e2e='feed-active-video']"));
+        if (!inActiveSlide && (r.top < -10 || r.top > 140)) {
+          // If there is no normal non-live active video, still accept this live card.
+          if (activeWrap && activeWrap.querySelector('video') && !isLiveVideo(activeWrap.querySelector('video'))) continue;
+        }
       } else {
         if (!(vw > 0 && vh > 0)) continue;
         var visibleWidth = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
         var visibleHeight = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
         var referenceArea = Math.min(r.width * r.height, vw * vh);
-        // 与 10 号增强脚本的实质可见门槛一致：滑入/滑出的相邻直播卡不算当前卡。
-        if (visibleWidth * visibleHeight < referenceArea * 0.75) continue;
+        if (visibleWidth * visibleHeight < referenceArea * 0.7) continue;
       }
       var distance = Math.abs(r.top);
       if (distance < bestDistance) { bestDistance = distance; best = el; }
@@ -306,18 +363,23 @@
     return best;
   }
 
-  function triggerNativeSwitch(dir) {
-    var arrow = findSwitchArrow(dir);
-    if (arrow) {
-      try { arrow.click(); return true; } catch (e) {}
-    }
+  function dispatchSwitchKey(dir) {
     var key = dir > 0 ? 'ArrowDown' : 'ArrowUp';
     var code = dir > 0 ? 40 : 38;
     var target = document.activeElement || document.body || document.documentElement;
     var ev = new KeyboardEvent('keydown', { key: key, code: key, keyCode: code, which: code, bubbles: true, cancelable: true });
     try { target.dispatchEvent(ev); } catch (e2) {}
     try { document.dispatchEvent(ev); } catch (e3) {}
-    return false;
+  }
+
+  function triggerNativeSwitch(dir, alsoKey) {
+    var arrow = findSwitchArrow(dir);
+    var clicked = false;
+    if (arrow) {
+      try { arrow.click(); clicked = true; } catch (e) {}
+    }
+    if (!clicked || alsoKey) dispatchSwitchKey(dir);
+    return clicked;
   }
 
   async function switchVideo(dir) {
@@ -347,81 +409,99 @@
       if (document.pictureInPictureElement) await document.exitPictureInPicture();
     } catch (e) {}
     if (token !== state.switchToken) return false;
-    triggerNativeSwitch(dir);
-    var deadline = Date.now() + 6000;
-    var next = null;
+    triggerNativeSwitch(dir, false);
+
+    var startAt = Date.now();
+    var deadline = startAt + 6500;
+    var hardCap = startAt + 16000;
     var liveSkips = 0;
-    // 从首次切条起算节流：即使直播卡还在滑入/滑出动画中，也至少等 700ms 再补点。
+    var MAX_LIVE_SKIPS = 6;
     var lastLiveActionAt = Date.now();
-    while (Date.now() < deadline && token === state.switchToken) {
+    var rejected = new Set();
+
+    while (Date.now() < Math.min(deadline, hardCap) && token === state.switchToken) {
       await wait(120);
       if (token !== state.switchToken) return false;
-      // 直播预告卡没有可接管 PiP 的普通点播视频。PiP 切换期间由本脚本
-      // 单独负责跳过直播（10 号脚本看到 __DWD_PIP_SWITCHING__ 会暂停自动操作），
-      // 主窗最小化时也不会留下无人处理的直播卡。
+
       if (visibleLiveCard()) {
-        if (liveSkips < 3 && Date.now() - lastLiveActionAt >= 700) {
+        if (liveSkips < MAX_LIVE_SKIPS && Date.now() - lastLiveActionAt >= 550) {
           liveSkips++;
           lastLiveActionAt = Date.now();
           console.log('[DouyinPip] live card detected, skip attempt=' + liveSkips);
-          triggerNativeSwitch(dir);
-          deadline = Math.max(deadline, Date.now() + 3500);
+          triggerNativeSwitch(dir, liveSkips >= 2);
+          deadline = Math.min(hardCap, Math.max(deadline, Date.now() + 3500));
         }
         continue;
       }
-      var cand = pickVideo(oldVideo, true);
-      if (cand && cand.isConnected && !cand.ended && cand.readyState >= 2) { next = cand; break; }
-      if (oldVideo && oldVideo.isConnected && !oldVideo.ended && oldVideo.readyState >= 2
+
+      var cand = pickVideo(oldVideo, true, rejected);
+      if (!cand && oldVideo && !rejected.has(oldVideo) && oldVideo.isConnected && !oldVideo.ended
+        && oldVideo.readyState >= 2 && !isLiveVideo(oldVideo)
         && (oldVideo.currentSrc || oldVideo.src || '') !== oldSrc) {
-        next = oldVideo;
-        break;
+        cand = oldVideo;
       }
-    }
-    if (token !== state.switchToken) return false;
-    if (!next) {
-      state.switching = false;
-      window.__DWD_PIP_SWITCHING__ = false;
-      state.video = null;
-      notifyHost(false);
-      renderButton();
-      console.log('[DouyinPip] switch fail no candidate liveSkips=' + liveSkips);
-      showToast(liveSkips > 0 ? '连续遇到直播，未找到可播放的视频' : (dir > 0 ? '没有找到下一视频' : '没有找到上一视频'));
-      return false;
-    }
-    try {
-      next.disablePictureInPicture = false;
-      if (next.hasAttribute('disablepictureinpicture')) next.removeAttribute('disablepictureinpicture');
-      try { await next.play(); } catch (e4) {}
-      if (token !== state.switchToken) return false;
-      notifyOrientation(next);
-      await next.requestPictureInPicture();
-      if (token !== state.switchToken || !state.enabled) {
-        try { await document.exitPictureInPicture(); } catch (e6) {}
-        state.video = null;
+      if (!cand || !cand.isConnected || cand.ended || cand.readyState < 2) continue;
+
+      try {
+        cand.disablePictureInPicture = false;
+        if (cand.hasAttribute('disablepictureinpicture')) cand.removeAttribute('disablepictureinpicture');
+        try { await cand.play(); } catch (e4) {}
+        if (token !== state.switchToken) return false;
+        // Re-check live status after play()/metadata load.
+        if (isLiveVideo(cand)) {
+          rejected.add(cand);
+          if (liveSkips < MAX_LIVE_SKIPS) {
+            liveSkips++;
+            lastLiveActionAt = Date.now();
+            console.log('[DouyinPip] live video rejected post-play, skip attempt=' + liveSkips);
+            triggerNativeSwitch(dir, true);
+            deadline = Math.min(hardCap, Math.max(deadline, Date.now() + 3500));
+          }
+          continue;
+        }
+        notifyOrientation(cand);
+        await cand.requestPictureInPicture();
+        if (token !== state.switchToken || !state.enabled) {
+          try { await document.exitPictureInPicture(); } catch (e6) {}
+          state.video = null;
+          state.switching = false;
+          window.__DWD_PIP_SWITCHING__ = false;
+          notifyHost(false);
+          renderButton();
+          return false;
+        }
+        state.video = cand;
         state.switching = false;
         window.__DWD_PIP_SWITCHING__ = false;
-        notifyHost(false);
+        if (cand.paused) { try { await cand.play(); } catch (e5) {} }
+        notifyHost(true);
         renderButton();
-        return false;
+        console.log('[DouyinPip] switch ok ' + cand.videoWidth + 'x' + cand.videoHeight + ' liveSkips=' + liveSkips);
+        return true;
+      } catch (err) {
+        // Candidate failed PiP (e.g. DRM/live stream/recycled DOM): reject and skip instead of dying.
+        rejected.add(cand);
+        console.log('[DouyinPip] candidate pip failed (' + errorText(err) + '), skipping');
+        if (liveSkips < MAX_LIVE_SKIPS) {
+          liveSkips++;
+          lastLiveActionAt = Date.now();
+          triggerNativeSwitch(dir, true);
+          deadline = Math.min(hardCap, Math.max(deadline, Date.now() + 3500));
+        } else {
+          break;
+        }
       }
-      state.video = next;
-      state.switching = false;
-      window.__DWD_PIP_SWITCHING__ = false;
-      if (next.paused) { try { await next.play(); } catch (e5) {} }
-      notifyHost(true);
-      renderButton();
-      console.log('[DouyinPip] switch ok ' + next.videoWidth + 'x' + next.videoHeight + ' liveSkips=' + liveSkips);
-      return true;
-    } catch (err) {
-      state.switching = false;
-      window.__DWD_PIP_SWITCHING__ = false;
-      state.video = null;
-      notifyHost(false);
-      renderButton();
-      console.log('[DouyinPip] switch fail ' + errorText(err));
-      showToast('切换视频失败：' + errorText(err));
-      return false;
     }
+
+    if (token !== state.switchToken) return false;
+    state.switching = false;
+    window.__DWD_PIP_SWITCHING__ = false;
+    state.video = null;
+    notifyHost(false);
+    renderButton();
+    console.log('[DouyinPip] switch fail no candidate liveSkips=' + liveSkips);
+    showToast(liveSkips > 0 ? '连续遇到直播或不可画中画视频，已退出画中画' : (dir > 0 ? '没有找到下一视频' : '没有找到上一视频'));
+    return false;
   }
 
   // Host calls this single command entry via CDP with userGesture. Keep it
@@ -455,6 +535,7 @@
     renderButton();
     var pip = document.pictureInPictureElement;
     if (pip) {
+      state.manualExitAt = Date.now();
       try {
         var p0 = document.exitPictureInPicture();
         if (p0 && typeof p0.catch === 'function') p0.catch(function (err) { showToast('退出画中画失败：' + errorText(err)); });
@@ -493,20 +574,37 @@
 
   function buildUi() {
     addStyle();
-    ui.btn = mk('button', 'dwd-pip-btn');
-    ui.btn.type = 'button';
-    ui.btn.title = '画中画（实验性：原生视频小窗）';
-    ui.btn.setAttribute('aria-label', ui.btn.title);
-    ui.btn.innerHTML = '<svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" style="display:block"><rect x="2.5" y="4" width="15" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="10.4" y="10" width="5.6" height="4" rx="0.8" fill="currentColor"/></svg>';
-    ui.btn.addEventListener('click', function (ev) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (!ev.isTrusted) return;
-      togglePip();
-    });
-    ui.btn.addEventListener('mouseenter', function () { state.insideZone = true; showPipButton(true); });
-    ui.btn.addEventListener('mouseleave', function () { state.insideZone = false; showPipButton(false); });
-    document.documentElement.appendChild(ui.btn);
+    var pipSvg = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="2"/><rect x="10.2" y="9.8" width="5.3" height="4" rx="0.8" fill="currentColor" stroke="none"/></svg>';
+    if (window.__DWD_DOCK__) {
+      ui.btn = window.__DWD_DOCK__.register({
+        id: 'pip',
+        domId: 'dwd-pip-btn',
+        group: 'video',
+        order: 20,
+        tip: '画中画（原生置顶小窗）',
+        iconHtml: pipSvg,
+        visible: !!state.enabled,
+        onClick: function (ev) {
+          if (ev && !ev.isTrusted) return;
+          togglePip();
+        }
+      });
+    } else {
+      ui.btn = mk('button', 'dwd-pip-btn');
+      ui.btn.type = 'button';
+      ui.btn.title = '画中画（实验性：原生视频小窗）';
+      ui.btn.setAttribute('aria-label', ui.btn.title);
+      ui.btn.innerHTML = pipSvg;
+      ui.btn.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (!ev.isTrusted) return;
+        togglePip();
+      });
+      ui.btn.addEventListener('mouseenter', function () { state.insideZone = true; showPipButton(true); });
+      ui.btn.addEventListener('mouseleave', function () { state.insideZone = false; showPipButton(false); });
+      document.documentElement.appendChild(ui.btn);
+    }
 
     document.addEventListener('enterpictureinpicture', function (ev) {
       var v = ev.target;
@@ -520,13 +618,31 @@
       notifyHost(true);
       renderButton();
     }, true);
-    document.addEventListener('leavepictureinpicture', function () {
+    document.addEventListener('leavepictureinpicture', function (ev) {
       if (document.pictureInPictureElement) return;
       if (state.switching) return;
+      var exitedVideo = (ev && ev.target && ev.target.tagName === 'VIDEO') ? ev.target : state.video;
+      var wasManualExit = (Date.now() - state.manualExitAt) < 800;
       state.video = null;
-      notifyHost(false);
       renderButton();
-      if (state.enabled && !state.insideZone) showPipButton(false);
+      if (wasManualExit) {
+        notifyHost(false);
+        return;
+      }
+      // Chromium's "Close (X)" calls Close(should_pause_video=true) while "Back to tab"
+      // calls CloseAndFocusInitiator() -> Close(false), leaving a playing video playing.
+      setTimeout(function () {
+        if (document.pictureInPictureElement || state.switching) return;
+        var keptPlaying = !!(exitedVideo && exitedVideo.isConnected && !exitedVideo.paused && !exitedVideo.ended);
+        if (keptPlaying) {
+          window.__DWD_PIP_BACK_TO_TAB__ = true;
+          setTimeout(function () { window.__DWD_PIP_BACK_TO_TAB__ = false; }, 600);
+          console.log('[DouyinPip] back-to-tab detected (video kept playing)');
+          notifyBackToTab();
+        } else {
+          notifyHost(false);
+        }
+      }, 45);
     }, true);
     window.addEventListener('dwd-pip-settings', function (ev) {
       applySettings(ev.detail || readSettings());

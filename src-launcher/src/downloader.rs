@@ -44,11 +44,21 @@ const PRODUCTION_POLICY: DownloadPolicy = DownloadPolicy {
 static DOWNLOAD_RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static DOWNLOAD_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static ACTIVE_STEMS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+struct StemGuard(PathBuf);
+impl Drop for StemGuard {
+    fn drop(&mut self) {
+        if let Some(lock) = ACTIVE_STEMS.get() {
+            lock.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        }
+    }
+}
 
 pub fn shared_runtime() -> &'static tokio::runtime::Runtime {
     DOWNLOAD_RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .enable_io()
             .enable_time()
             .thread_name("dwd-http-io")
@@ -93,6 +103,8 @@ pub struct SaveRequest {
     pub via: Option<String>,
     pub title: Option<String>,
     pub selected: Vec<String>,
+    #[serde(rename = "directData", default)]
+    pub direct_data: Option<Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -574,8 +586,10 @@ fn download_stream_with_policy(
     dest: &Path,
     policy: &DownloadPolicy,
 ) -> Result<u64, String> {
+    let attempts = policy.max_attempts.max(1);
     let mut first_err = String::new();
-    for attempt in 0..policy.max_attempts.max(1) {
+    let mut last_err = String::new();
+    for attempt in 0..attempts {
         if attempt > 0 {
             std::thread::sleep(policy.retry_delay);
         }
@@ -585,12 +599,16 @@ fn download_stream_with_policy(
                 if attempt == 0 {
                     first_err = e;
                 } else {
-                    return Err(format!("{first_err}; retry: {e}"));
+                    last_err = e;
                 }
             }
         }
     }
-    Err(first_err)
+    if last_err.is_empty() {
+        Err(first_err)
+    } else {
+        Err(format!("{first_err}; retry: {last_err}"))
+    }
 }
 
 fn download_stream(url: &str, dest: &Path) -> Result<u64, String> {
@@ -621,16 +639,46 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
     );
 
     let parse_api = resolve_parse_api(prefs);
-    let mut d = match parse_once(&id, "all", &parse_api) {
-        Ok(v) => v,
-        Err(e) => {
-            log_line(data_dir, &format!("{tag} parse failed: {e}"));
-            return SaveResult {
-                task_id,
-                ok: false,
-                files: vec![],
-                error: Some(format!("解析失败: {e}")),
-            };
+    let mut used_direct = false;
+    let mut d = if let Some(direct) = req.direct_data.clone() {
+        let direct_id = direct
+            .get("id")
+            .and_then(|v| {
+                v.as_str()
+                    .map(|s| s.to_string())
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            })
+            .unwrap_or_default();
+        if direct_id == id {
+            used_direct = true;
+            log_line(data_dir, &format!("{tag} resolved directly from in-page cache"));
+            direct
+        } else {
+            match parse_once(&id, "all", &parse_api) {
+                Ok(v) => v,
+                Err(e) => {
+                    log_line(data_dir, &format!("{tag} parse failed: {e}"));
+                    return SaveResult {
+                        task_id,
+                        ok: false,
+                        files: vec![],
+                        error: Some(format!("解析失败: {e}")),
+                    };
+                }
+            }
+        }
+    } else {
+        match parse_once(&id, "all", &parse_api) {
+            Ok(v) => v,
+            Err(e) => {
+                log_line(data_dir, &format!("{tag} parse failed: {e}"));
+                return SaveResult {
+                    task_id,
+                    ok: false,
+                    files: vec![],
+                    error: Some(format!("解析失败: {e}")),
+                };
+            }
         }
     };
 
@@ -652,22 +700,24 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
         };
     }
 
-    let ql = d.get("quality_list").and_then(|v| v.as_str()).unwrap_or("");
-    let cur_q = d.get("quality").and_then(|v| v.as_str()).unwrap_or("");
-    let top = top_quality(ql);
-    if !top.is_empty() && cur_q != top {
-        if let Ok(d2) = parse_once(&id, &top, &parse_api) {
-            let id2 = d2
-                .get("id")
-                .and_then(|v| {
-                    v.as_str()
-                        .map(|s| s.to_string())
-                        .or_else(|| v.as_i64().map(|n| n.to_string()))
-                })
-                .unwrap_or_default();
-            if id2 == id {
-                d = d2;
-                log_line(data_dir, &format!("{tag} upgraded quality to {top}"));
+    if !used_direct {
+        let ql = d.get("quality_list").and_then(|v| v.as_str()).unwrap_or("");
+        let cur_q = d.get("quality").and_then(|v| v.as_str()).unwrap_or("");
+        let top = top_quality(ql);
+        if !top.is_empty() && cur_q != top {
+            if let Ok(d2) = parse_once(&id, &top, &parse_api) {
+                let id2 = d2
+                    .get("id")
+                    .and_then(|v| {
+                        v.as_str()
+                            .map(|s| s.to_string())
+                            .or_else(|| v.as_i64().map(|n| n.to_string()))
+                    })
+                    .unwrap_or_default();
+                if id2 == id {
+                    d = d2;
+                    log_line(data_dir, &format!("{tag} upgraded quality to {top}"));
+                }
             }
         }
     }
@@ -730,25 +780,80 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
 
     let is_image_post = item_type != "video" && !imgs.is_empty();
     let first_img_ext = imgs.first().map(|(_, u)| ext_of(u)).unwrap_or(".jpg");
-    let mut stem = format!("{base}_{stamp}");
-    for k in 0..100 {
-        let cand = if k == 0 {
-            stem.clone()
-        } else {
-            format!("{stem}_{k}")
-        };
-        let probe = dir.join(if is_image_post {
-            format!("{cand}_01{first_img_ext}")
-        } else {
-            format!("{cand}.mp4")
-        });
-        if !probe.exists() {
-            stem = cand;
-            break;
-        }
-    }
-
     let sel: HashSet<&str> = req.selected.iter().map(|s| s.as_str()).collect();
+    let cover_ext = d
+        .get("cover")
+        .and_then(|v| v.as_str())
+        .map(ext_of)
+        .unwrap_or(".jpg");
+    let music_cover_ext = d
+        .get("music")
+        .and_then(|m| m.get("cover"))
+        .and_then(|v| v.as_str())
+        .map(ext_of)
+        .unwrap_or(".jpg");
+    let avatar_ext = d
+        .get("author")
+        .and_then(|a| a.get("avatar"))
+        .and_then(|v| v.as_str())
+        .map(ext_of)
+        .unwrap_or(".jpg");
+
+    let (stem, _stem_guard) = {
+        let active_set = ACTIVE_STEMS.get_or_init(|| Mutex::new(HashSet::new()));
+        let mut active = active_set.lock().unwrap_or_else(|e| e.into_inner());
+        let base_stem = format!("{base}_{stamp}");
+        let mut chosen = format!("{base_stem}_{}", std::process::id());
+        for k in 0..1000 {
+            let cand = if k == 0 {
+                base_stem.clone()
+            } else {
+                format!("{base_stem}_{k}")
+            };
+            let key = dir.join(&cand);
+            if active.contains(&key) {
+                continue;
+            }
+            let mut probes: Vec<String> = Vec::with_capacity(6);
+            if sel.contains("media") {
+                probes.push(if is_image_post {
+                    format!("{cand}_01{first_img_ext}")
+                } else {
+                    format!("{cand}.mp4")
+                });
+            }
+            if sel.contains("music") {
+                probes.push(format!("{cand}.mp3"));
+            }
+            if sel.contains("cover") {
+                probes.push(format!("{cand}_cover{cover_ext}"));
+            }
+            if sel.contains("music_cover") {
+                probes.push(format!("{cand}_music_cover{music_cover_ext}"));
+            }
+            if sel.contains("avatar") {
+                probes.push(format!("{cand}_avatar{avatar_ext}"));
+            }
+            if sel.contains("text") {
+                probes.push(format!("{cand}.txt"));
+            }
+            if probes.is_empty() {
+                probes.push(format!("{cand}.mp4"));
+            }
+            let collision = probes.iter().any(|name| {
+                let p = dir.join(name);
+                p.exists() || part_path(&p).exists()
+            });
+            if !collision {
+                chosen = cand;
+                break;
+            }
+        }
+        let reserved = dir.join(&chosen);
+        active.insert(reserved.clone());
+        (chosen, StemGuard(reserved))
+    };
+
     let mut jobs: Vec<(String, String)> = Vec::new();
 
     if sel.contains("media") {
@@ -818,7 +923,24 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
     }
 
     let wants_text = sel.contains("text") && !title.is_empty();
-    if jobs.is_empty() && !wants_text {
+    let total_jobs = jobs.len();
+    if total_jobs == 0 && !wants_text {
+        if used_direct {
+            drop(_stem_guard);
+            log_line(
+                data_dir,
+                &format!("{tag} direct cache lacked selected resources; falling back to parse API"),
+            );
+            let fallback_req = SaveRequest {
+                task_id: req.task_id,
+                aweme_id: req.aweme_id,
+                via: req.via,
+                title: req.title,
+                selected: req.selected,
+                direct_data: None,
+            };
+            return execute_save(fallback_req, prefs, data_dir);
+        }
         return SaveResult {
             task_id,
             ok: false,
@@ -879,6 +1001,24 @@ pub fn execute_save(req: SaveRequest, prefs: &Prefs, data_dir: &Path) -> SaveRes
         let mut ordered = results.into_inner().unwrap_or_else(|e| e.into_inner());
         ordered.sort_by_key(|(i, _)| *i);
         files.extend(ordered.into_iter().map(|(_, name)| name));
+    }
+
+    let downloaded_jobs = files.len();
+    if used_direct && total_jobs > 0 && downloaded_jobs == 0 {
+        drop(_stem_guard);
+        log_line(
+            data_dir,
+            &format!("{tag} direct download yielded 0 media files; falling back to parse API"),
+        );
+        let fallback_req = SaveRequest {
+            task_id: req.task_id,
+            aweme_id: req.aweme_id,
+            via: req.via,
+            title: req.title,
+            selected: req.selected,
+            direct_data: None,
+        };
+        return execute_save(fallback_req, prefs, data_dir);
     }
 
     if wants_text {

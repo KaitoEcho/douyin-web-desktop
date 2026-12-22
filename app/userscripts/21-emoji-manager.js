@@ -960,9 +960,23 @@ button { -webkit-tap-highlight-color: transparent; }
     shadow.appendChild(dragHintEl);
     els.dragHint = dragHintEl;
 
-    els.fab.addEventListener('click', function () {
-      openManager();
-    });
+    if (window.__DWD_DOCK__) {
+      els.fab.style.display = 'none';
+      var smileSvg = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7.2"/><path d="M7.2 12.2c.8 1.2 1.8 1.8 2.8 1.8s2-.6 2.8-1.8"/><circle cx="7.4" cy="8.2" r="0.8" fill="currentColor" stroke="none"/><circle cx="12.6" cy="8.2" r="0.8" fill="currentColor" stroke="none"/></svg>';
+      window.__DWD_DOCK__.register({
+        id: 'emoji',
+        domId: 'dwd-emoji-btn',
+        group: 'global',
+        order: 70,
+        tip: '收藏表情包管理',
+        iconHtml: smileSvg,
+        onClick: function () { openManager(); }
+      });
+    } else {
+      els.fab.addEventListener('click', function () {
+        openManager();
+      });
+    }
     fabWinW = window.innerWidth;
     fabWinH = window.innerHeight;
     if (!globalListenersBound) {

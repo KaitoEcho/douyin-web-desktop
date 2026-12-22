@@ -41,22 +41,22 @@
     st.id = CSS_ID;
     st.textContent = [
       '#dwd-ab-btn, #dwd-ab-panel, #dwd-ab-panel * { box-sizing: border-box; }',
-      '#dwd-ab-btn {',
+      '#dwd-ab-btn:not(.dwd-dock-item) {',
       '  position: fixed; right: var(--dwd-float-right, 16px); bottom: 246px; width: 34px; height: 34px; padding: 0; margin: 0;',
       '  border: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center;',
       '  color: #fff; background: rgba(30,30,30,.78); cursor: pointer; z-index: 2147483646;',
       '  user-select: none; box-shadow: 0 2px 10px rgba(0,0,0,.4); opacity: 0; pointer-events: none; font: 700 10px/1 "Segoe UI",system-ui,sans-serif;',
       '  letter-spacing: .02em; transition: background-color .16s, opacity .18s, color .16s, right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease);',
       '}',
-      '#dwd-ab-btn.is-visible, #dwd-ab-btn.is-open { opacity: .9; pointer-events: auto; }',
-      '#dwd-ab-btn:hover, #dwd-ab-btn:focus-visible, #dwd-ab-btn.is-open { background: rgba(254,44,85,.94); opacity: 1; outline: none; }',
-      '#dwd-ab-btn.is-active { background: #fe2c55; box-shadow: 0 0 0 3px rgba(254,44,85,.22), 0 2px 10px rgba(0,0,0,.4); }',
-      '#dwd-ab-btn.is-active.is-visible, #dwd-ab-btn.is-active.is-open { opacity: 1; }',
+      '#dwd-ab-btn:not(.dwd-dock-item).is-visible, #dwd-ab-btn:not(.dwd-dock-item).is-open { opacity: .9; pointer-events: auto; }',
+      '#dwd-ab-btn:not(.dwd-dock-item):hover, #dwd-ab-btn:not(.dwd-dock-item):focus-visible, #dwd-ab-btn:not(.dwd-dock-item).is-open { background: rgba(254,44,85,.94); opacity: 1; outline: none; }',
+      '#dwd-ab-btn:not(.dwd-dock-item).is-active { background: #fe2c55; box-shadow: 0 0 0 3px rgba(254,44,85,.22), 0 2px 10px rgba(0,0,0,.4); }',
+      '#dwd-ab-btn:not(.dwd-dock-item).is-active.is-visible, #dwd-ab-btn:not(.dwd-dock-item).is-active.is-open { opacity: 1; }',
       '#dwd-ab-panel {',
-      '  position: fixed; right: var(--dwd-panel-ab-right, 58px); bottom: 246px; width: 266px; padding: 0; display: none; flex-direction: column;',
-      '  color: #f3f4f7; background: linear-gradient(180deg, rgba(30,31,41,.985), rgba(21,22,29,.985));',
-      '  border: 1px solid rgba(255,255,255,.10); border-radius: 14px; overflow: hidden; z-index: 2147483647;',
-      '  box-shadow: 0 24px 64px rgba(0,0,0,.55), 0 4px 16px rgba(0,0,0,.32);',
+      '  position: fixed; right: var(--dwd-panel-ab-right, 58px); bottom: 76px; width: 276px; max-height: calc(100vh - 136px); padding: 0; display: none; flex-direction: column;',
+      '  color: #f3f4f7; background: rgba(22,24,35,.95); backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%);',
+      '  border: 1px solid rgba(255,255,255,.12); border-radius: 14px; overflow: hidden; z-index: 2147483647;',
+      '  box-shadow: 0 18px 48px rgba(0,0,0,.58), inset 0 1px 0 rgba(255,255,255,.08);',
       '  font: 13px/1.5 "Segoe UI Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;',
       '  text-align: left; -webkit-font-smoothing: antialiased; transition: right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease);',
       '}',
@@ -137,16 +137,21 @@
       state.noticeTone = '';
       state.panelOpen = false;
       if (ui.panel) ui.panel.classList.remove('is-open');
-      ui.btn.classList.remove('is-active', 'is-open', 'is-visible');
-      ui.btn.style.display = 'none';
-      ui.btn.tabIndex = -1;
+      if (window.__DWD_DOCK__) window.__DWD_DOCK__.setPopupOpen('ab', false);
+      if (!window.__DWD_DOCK__) {
+        ui.btn.classList.remove('is-active', 'is-open', 'is-visible');
+        ui.btn.style.display = 'none';
+        ui.btn.tabIndex = -1;
+      }
       if (btnHideTimer) { clearTimeout(btnHideTimer); btnHideTimer = null; }
       stopWatch();
       renderAll();
       return;
     }
-    ui.btn.style.display = 'flex';
-    ui.btn.tabIndex = 0;
+    if (!window.__DWD_DOCK__) {
+      ui.btn.style.display = 'flex';
+      ui.btn.tabIndex = 0;
+    }
     renderAll();
     if (!wasEnabled) {
       showAbButton(true);
@@ -305,10 +310,20 @@
       ui.bValue.disabled = unavailable;
     }
     if (ui.btn) {
-      ui.btn.classList.toggle('is-active', !!state.active);
-      ui.btn.classList.toggle('is-open', !!state.panelOpen);
-      ui.btn.setAttribute('aria-expanded', state.panelOpen ? 'true' : 'false');
-      ui.btn.title = state.active ? 'A-B 循环中（点击打开设置）' : 'A-B 循环';
+      if (window.__DWD_DOCK__) {
+        window.__DWD_DOCK__.update('ab', {
+          visible: !!settings.enabled,
+          active: !!state.active,
+          open: !!state.panelOpen,
+          ariaExpanded: state.panelOpen ? 'true' : 'false',
+          tip: state.active ? 'A-B 循环中（点击设置）' : 'A-B 片段循环'
+        });
+      } else {
+        ui.btn.classList.toggle('is-active', !!state.active);
+        ui.btn.classList.toggle('is-open', !!state.panelOpen);
+        ui.btn.setAttribute('aria-expanded', state.panelOpen ? 'true' : 'false');
+        ui.btn.title = state.active ? 'A-B 循环中（点击打开设置）' : 'A-B 循环';
+      }
     }
     if (ui.setA) ui.setA.disabled = unavailable;
     if (ui.setB) ui.setB.disabled = unavailable;
@@ -521,16 +536,25 @@
     if (v.ended || (!v.paused && v.currentTime >= state.b - 0.004)) seekToA(v);
   }
 
+  var lastVideoProbeAt = 0;
+
   function watch() {
     state.raf = 0;
     if (!settings.enabled) return;
     if (!state.panelOpen && !state.active) return;
-    var current = activeVideo();
-    if (current !== state.video) bindVideo(current);
-    else if (current && videoKey(current) !== state.key) { bindVideo(null); bindVideo(current); }
+    var now = performance.now();
+    var needProbe = !state.video || !state.video.isConnected || state.video.ended || (now - lastVideoProbeAt >= 250);
+    if (needProbe) {
+      lastVideoProbeAt = now;
+      var current = activeVideo();
+      if (current !== state.video) bindVideo(current);
+      else if (current && videoKey(current) !== state.key) { bindVideo(null); bindVideo(current); }
+    }
     if (state.active) enforceLoop(state.video);
-    renderValues();
-    renderStatus();
+    if (state.panelOpen) {
+      renderValues();
+      renderStatus();
+    }
     if (state.panelOpen || (state.active && state.video && !state.video.paused && !state.video.ended)) {
       state.raf = requestAnimationFrame(watch);
     }
@@ -598,7 +622,8 @@
     if (!settings.enabled) return;
     state.panelOpen = true;
     ui.panel.classList.add('is-open');
-    showAbButton(true);
+    if (window.__DWD_DOCK__) window.__DWD_DOCK__.setPopupOpen('ab', true);
+    else showAbButton(true);
     ensureVideo();
     renderAll();
     startWatch();
@@ -607,9 +632,10 @@
   function closePanel() {
     state.panelOpen = false;
     ui.panel.classList.remove('is-open');
+    if (window.__DWD_DOCK__) window.__DWD_DOCK__.setPopupOpen('ab', false);
     renderValues();
     if (!state.active) stopWatch();
-    if (!state.insideZone) showAbButton(false);
+    if (!window.__DWD_DOCK__ && !state.insideZone) showAbButton(false);
   }
 
   function togglePanel() {
@@ -623,32 +649,39 @@
 
   function buildUi() {
     addStyle();
-    ui.btn = mk('button', '', 'AB');
-    ui.btn.type = 'button';
-    ui.btn.id = 'dwd-ab-btn';
-    ui.btn.title = 'A-B 循环';
-    ui.btn.setAttribute('aria-label', 'A-B 循环');
-    ui.btn.setAttribute('aria-expanded', 'false');
-    ui.btn.addEventListener('click', function (ev) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      togglePanel();
-    });
-    ui.btn.addEventListener('mouseenter', function () {
-      state.insideZone = true;
-      showAbButton(true);
-    });
-    ui.btn.addEventListener('focus', function () { showAbButton(true); });
-    ui.btn.addEventListener('blur', function () {
-      if (!state.insideZone && !state.panelOpen) showAbButton(false);
-    });
-    document.documentElement.appendChild(ui.btn);
+    var abSvg = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8.5V7a2.5 2.5 0 0 1 2.5-2.5h9L13 2M16 11.5V13a2.5 2.5 0 0 1-2.5 2.5h-9L7 18"/></svg>';
+    if (window.__DWD_DOCK__) {
+      ui.btn = window.__DWD_DOCK__.register({
+        id: 'ab',
+        domId: 'dwd-ab-btn',
+        group: 'video',
+        order: 30,
+        tip: 'A-B 片段循环',
+        iconHtml: abSvg,
+        visible: !!settings.enabled,
+        onClick: function () { togglePanel(); }
+      });
+    } else {
+      ui.btn = mk('button', '', 'AB');
+      ui.btn.type = 'button';
+      ui.btn.id = 'dwd-ab-btn';
+      ui.btn.title = 'A-B 循环';
+      ui.btn.setAttribute('aria-label', 'A-B 循环');
+      ui.btn.setAttribute('aria-expanded', 'false');
+      ui.btn.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        togglePanel();
+      });
+      document.documentElement.appendChild(ui.btn);
+    }
 
     ui.panel = mk('div');
     ui.panel.id = 'dwd-ab-panel';
     ui.panel.setAttribute('role', 'dialog');
     ui.panel.setAttribute('aria-label', 'A-B 循环');
     ui.panel.addEventListener('click', function (ev) { ev.stopPropagation(); });
+    ui.panel.addEventListener('wheel', function (ev) { ev.stopPropagation(); }, { passive: true });
 
     var head = mk('div', 'dwd-ab-head');
     head.appendChild(mk('div', 'dwd-ab-title', 'A-B 循环'));
@@ -735,7 +768,8 @@
       }
     }, { capture: true, passive: true });
     window.addEventListener('dwd-popup-open', function (ev) {
-      if (state.panelOpen && (!ev.detail || ev.detail !== 'ab')) closePanel();
+      var id = (ev && ev.detail && typeof ev.detail === 'object') ? ev.detail.id : (ev && ev.detail);
+      if (state.panelOpen && id !== 'ab') closePanel();
     });
     window.addEventListener('dwd-ab-settings', function (ev) {
       applySettings(ev.detail || readSettings());

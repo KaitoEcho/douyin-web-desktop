@@ -220,6 +220,22 @@
   function flash(txt, sticky) {
     if (!btn) return;
     if (flashTimer) { clearTimeout(flashTimer); flashTimer = null; }
+    if (window.__DWD_DOCK__) {
+      window.__DWD_DOCK__.update('download', {
+        badge: txt === '\u2B07' ? '' : txt,
+        active: activeDownloads > 0 || txt === '\u2713'
+      });
+      if (!sticky) {
+        flashTimer = setTimeout(function () {
+          flashTimer = null;
+          window.__DWD_DOCK__.update('download', {
+            badge: activeDownloads > 0 ? '\u2026' : '',
+            active: activeDownloads > 0
+          });
+        }, 1600);
+      }
+      return;
+    }
     btn.textContent = txt;
     if (!sticky) {
       flashTimer = setTimeout(function () {
@@ -272,7 +288,12 @@
     settingsHint.style.color = '';
   }
   function closeSettings() { if (settings) settings.style.display = 'none'; resetSettingsHint(); }
-  function close() { closeSettings(); if (panel) panel.style.display = 'none'; snap = null; }
+  function close() {
+    closeSettings();
+    if (panel) panel.style.display = 'none';
+    snap = null;
+    if (window.__DWD_DOCK__) window.__DWD_DOCK__.setPopupOpen('download', false);
+  }
 
   function mkBtn(text, primary, fn, parent, flex) {
     var b = document.createElement('button');
@@ -312,10 +333,12 @@
   function buildSettings() {
     if (settings) return settings;
     settings = document.createElement('div');
-    settings.style.cssText = 'position:fixed;right:calc(var(--dwd-panel-dl-right, 16px) + 266px);bottom:196px;width:236px;padding:12px 14px;' +
-      'background:rgba(24,24,27,.96);border-radius:14px;color:#f2f2f3;font:13px/1.5 system-ui;' +
-      'z-index:2147483647;box-shadow:0 10px 30px rgba(0,0,0,.55);display:none;transition:right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease)';
+    settings.id = 'dwd-dl-settings';
+    settings.style.cssText = 'position:fixed;right:calc(var(--dwd-panel-dl-right, 58px) + 264px);bottom:76px;width:242px;max-height:calc(100vh - 136px);overflow-y:auto;overscroll-behavior:contain;padding:12px 14px;' +
+      'background:rgba(22,24,35,.95);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);border:1px solid rgba(255,255,255,.12);border-radius:14px;color:#f2f2f3;font:13px/1.5 "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif;' +
+      'z-index:2147483647;box-shadow:0 18px 48px rgba(0,0,0,.58),inset 0 1px 0 rgba(255,255,255,.08);display:none;transition:right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease)';
     settings.addEventListener('click', function (e) { e.stopPropagation(); });
+    settings.addEventListener('wheel', function (e) { e.stopPropagation(); }, { passive: true });
 
     var head = document.createElement('div');
     head.textContent = '默认下载选项';
@@ -366,7 +389,12 @@
       window.__dyPickDir().then(function (p) {
         if (!p) { toast("已取消，未修改"); return; }
         return window.__dySetDir(p).then(function (r) {
-          if (r && r.ok) { dirPath.textContent = r.dir; window.__DVD_SAVE_DIR = r.dir; toast("已保存到 " + r.dir); }
+          if (r && r.ok) {
+            dirPath.textContent = r.dir;
+            window.__DVD_SAVE_DIR = r.dir;
+            if (window.__DY_PREFS && typeof window.__DY_PREFS === 'object') window.__DY_PREFS.saveDir = r.dir;
+            toast("已保存到 " + r.dir);
+          }
           else { toast("无法使用该文件夹：" + ((r && r.err) || "未知错误")); }
         });
       }).catch(function (e) { toast("选择失败：" + e.message); });
@@ -419,10 +447,12 @@
   function buildPanel() {
     if (panel) return panel;
     panel = document.createElement('div');
-    panel.style.cssText = 'position:fixed;right:var(--dwd-panel-dl-right, 16px);bottom:196px;width:250px;padding:12px 14px;' +
-      'background:rgba(18,18,20,.94);border-radius:14px;color:#f2f2f3;font:13px/1.5 system-ui;' +
-      'z-index:2147483647;box-shadow:0 10px 30px rgba(0,0,0,.5);display:none;transition:right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease)';
+    panel.id = 'dwd-dl-panel';
+    panel.style.cssText = 'position:fixed;right:var(--dwd-panel-dl-right, 58px);bottom:76px;width:254px;max-height:calc(100vh - 136px);overflow-y:auto;overscroll-behavior:contain;padding:12px 14px;' +
+      'background:rgba(22,24,35,.95);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);border:1px solid rgba(255,255,255,.12);border-radius:14px;color:#f2f2f3;font:13px/1.5 "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif;' +
+      'z-index:2147483647;box-shadow:0 18px 48px rgba(0,0,0,.58),inset 0 1px 0 rgba(255,255,255,.08);display:none;transition:right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease)';
     panel.addEventListener('click', function (e) { e.stopPropagation(); });
+    panel.addEventListener('wheel', function (e) { e.stopPropagation(); }, { passive: true });
 
     var head = document.createElement('div');
     head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-bottom:6px';
@@ -463,7 +493,17 @@
       if (!snap) { close(); return; }
       var sel = selected();
       if (!sel.length) { toast('至少选择一项'); return; }
-      var payload = JSON.stringify({
+      var directData = null;
+      try {
+        if (window.__DWD_AWEME_CACHE__) {
+          directData = window.__DWD_AWEME_CACHE__.get(snap.aweme_id);
+          if (!directData && snap.bestEl && typeof window.__DWD_AWEME_CACHE__.resolveFromFiber === 'function') {
+            var fiberNorm = window.__DWD_AWEME_CACHE__.resolveFromFiber(snap.bestEl);
+            if (fiberNorm && String(fiberNorm.id) === String(snap.aweme_id)) directData = fiberNorm;
+          }
+        }
+      } catch (e) {}
+      var payloadObj = {
         task_id: snap.task_id,
         aweme_id: snap.aweme_id,
         via: snap.via,
@@ -471,8 +511,12 @@
         captured_at: snap.captured_at,
         page_url: snap.page_url,
         selected: sel
-      });
-      console.log('[DouyinSave] submit task=' + snap.task_id + ' id=' + snap.aweme_id + ' selected=' + sel.join(','));
+      };
+      if (directData && String(directData.id) === String(snap.aweme_id)) {
+        payloadObj.directData = directData;
+      }
+      var payload = JSON.stringify(payloadObj);
+      console.log('[DouyinSave] submit task=' + snap.task_id + ' id=' + snap.aweme_id + ' direct=' + (directData ? 'yes' : 'no') + ' selected=' + sel.join(','));
       close();
       activeDownloads++;
       flash('\u2026', true);
@@ -593,50 +637,65 @@
       aweme_id: String(r.chosen.id),
       via: r.chosen.via,
       title: descOf(r.bestEl),
+      bestEl: r.bestEl || null,
       captured_at: Date.now(),
       page_url: location.href
     });
     console.log(log + ' -> locked ' + snap.aweme_id + ' via ' + snap.via + ' task ' + snap.task_id);
+    try { window.dispatchEvent(new CustomEvent('dwd-popup-open', { detail: { id: 'save-video' } })); } catch (e) {}
     var p = buildPanel();
     prefs = normalize(window.__DY_PREFS || null);
     applyChecked(p, prefs);
     closeSettings();
     p.style.display = 'block';
+    if (window.__DWD_DOCK__) window.__DWD_DOCK__.setPopupOpen('download', true);
     console.log('[DouyinSave] panel open prefs=' + JSON.stringify(prefs));
   }
 
   function mount() {
     if (btn || !document.body) return;
-    btn = document.createElement('div');
-    btn.textContent = '\u2B07';
-    btn.title = '保存当前作品（可选择内容）';
-    btn.setAttribute('role', 'button');
-    btn.setAttribute('aria-label', '保存当前作品或截取画面');
-    btn.tabIndex = 0;
-    btn.style.cssText = 'position:fixed;right:var(--dwd-float-right, 16px);bottom:150px;width:34px;height:34px;line-height:32px;text-align:center;' +
-      'font-size:18px;color:#fff;background:rgba(30,30,30,.75);border-radius:50%;cursor:pointer;' +
-      'z-index:2147483646;user-select:none;font-family:system-ui;box-shadow:0 2px 10px rgba(0,0,0,.4);' +
-      'transition:right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease),background-color .16s';
-    btn.addEventListener('mouseenter', function () { btn.style.background = 'rgba(254,44,85,.9)'; });
-    btn.addEventListener('mouseleave', function () { btn.style.background = 'rgba(30,30,30,.75)'; });
-    btn.addEventListener('click', function (e) {
-      e.preventDefault(); e.stopPropagation();
-      if (panel && panel.style.display === 'block') { close(); return; }
-      openPanel();
-    });
-    btn.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' || e.key === ' ') {
+    var dlSvg = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5v9M6.5 9.5L10 13l3.5-3.5M4 15.5h12"/></svg>';
+    if (window.__DWD_DOCK__) {
+      btn = window.__DWD_DOCK__.register({
+        id: 'download',
+        domId: 'dwd-dl-btn',
+        group: 'video',
+        order: 40,
+        tip: '保存当前作品 / 截图',
+        iconHtml: dlSvg,
+        onClick: function () {
+          if (panel && panel.style.display === 'block') { close(); return; }
+          openPanel();
+        }
+      });
+    } else {
+      btn = document.createElement('div');
+      btn.textContent = '\u2B07';
+      btn.title = '保存当前作品（可选择内容）';
+      btn.setAttribute('role', 'button');
+      btn.setAttribute('aria-label', '保存当前作品或截取画面');
+      btn.tabIndex = 0;
+      btn.style.cssText = 'position:fixed;right:var(--dwd-float-right, 16px);bottom:150px;width:34px;height:34px;line-height:32px;text-align:center;' +
+        'font-size:18px;color:#fff;background:rgba(30,30,30,.75);border-radius:50%;cursor:pointer;' +
+        'z-index:2147483646;user-select:none;font-family:system-ui;box-shadow:0 2px 10px rgba(0,0,0,.4);';
+      btn.addEventListener('click', function (e) {
         e.preventDefault(); e.stopPropagation();
-        btn.click();
-      }
-    });
-    document.body.appendChild(btn);
+        if (panel && panel.style.display === 'block') { close(); return; }
+        openPanel();
+      });
+      document.body.appendChild(btn);
+    }
 
     document.addEventListener('click', function () {
       if (panel && panel.style.display === 'block') close();
     });
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && panel && panel.style.display === 'block') close();
+    });
+    window.addEventListener('dwd-popup-open', function (ev) {
+      var id = (ev && ev.detail && typeof ev.detail === 'object') ? ev.detail.id : (ev && ev.detail);
+      if (id === 'save-video') return;
+      if (panel && panel.style.display === 'block') close();
     });
 
     console.log('[DouyinSave] v' + VERSION + ' button mounted prefs=' + JSON.stringify(prefs));

@@ -2,6 +2,14 @@
 
 这里保存各版本的详细变更。安装和使用请看 [README](README.md)，接手维护请看 [docs/HANDOVER.md](docs/HANDOVER.md)。
 
+## v2.8.0（2026-12-22，正式版）
+
+- **前端交互重构（统一深色毛玻璃伴侣胶囊 `#dwd-dock`）**：将原先分散在右侧的 7 个独立圆形按钮与左下角孤岛胶囊整合为单一深色毛玻璃纵向胶囊，统一 32×32 圆角矩形与 17px 单色线条 SVG，整条胶囊同步静默/悬停显隐，左侧延迟弹出 Tooltip；按「视频工具组 / 全局工具组」动态分组，消除空洞与视觉碎片。
+- **全局三态场景自适应**：精选/搜索/主页等无视频浏览页自动进入 `browse` 模式，隐藏视频工具组并避开原生 `↑`/`≡+` 按钮；任意页面展开右侧私信/通知抽屉时自动平滑左移避让；私信分享视频与网页全屏（`.modalPlayer`）底栏按钮改为几何中线对齐 `.xg-right-grid`、锁死滑动过渡帧消除跳动，并直接同步 `.xgplayer-controls` 真实显隐状态；所有子面板统一毛玻璃质感、视口安全高度、单浮层互斥与滚轮防穿透。
+- **画中画专项优化**：`23-pip.user.js` 新增 `isLiveVideo()` 媒体层与 DOM 双重直播识别，修复主窗最小化时漏检直播卡与直播流误入 PiP 卡死消失问题，跳直播重试上限增至 6 次并支持键盘回退与单候选容错跳过；打通「返回标签页」与「叉号关闭」区分（结合播放状态检测与低级鼠标钩子点击区域），点「返回标签页」自动还原并聚焦抖音主窗口且保持播放，点叉号则继续保持后台暂停。
+- **新增直连下载解析与 P1 互补功能**：`00-gm-shim.js` 新增有界 LRU（300 条）被动 `/aweme/v1/web/` 响应捕获与 React Fiber 兜底，`16-save-video.js` + `downloader.rs` 优先直连抖音 CDN 下载，失败或缺失资源时自动回退 `parseApi`；新增「画面调色与变换」（`24-video-filter.user.js`，默认关闭）与严格只读的「喜欢/收藏本地归档库」（`25-favorites-archive.user.js`，默认禁用，IndexedDB 存储 + 离线搜索 + JSON/UTF-8 BOM CSV 导出）。
+- **Rust 宿主与脚本底层加固**：启动单次读盘消除双倍同步 I/O；`WebMessageReceived` 增加抖音来源白名单校验并关闭 `AreHostObjectsAllowed`；WebView2 初始化失败弹窗报错、panic 落盘日志；补齐最小化恢复重绘、`WM_DPICHANGED` 与 `GPU_PROCESS_EXITED` 恢复；`merge_prefs_patch` 支持清空可选字段；`downloader.rs` 改用 RAII 活跃文件名锁消除并发覆盖；`updater.rs` exe 替换增加杀软占用重试并消除双倍 API 查询；修复 `00-gm-shim.js` `observedNodes` DOM 内存泄漏、`22-ab-loop` 60fps 回流、`11-akface` 画质抢点、`17-glass-nav` 永久监听与 `10-frequenk` `Ctrl+=` 快捷键冲突。
+
 ## v2.7.0（2026-12-20，正式版）
 
 - Rust 宿主精简与加固：移除 `ureq`、`webpki-roots 0.26` 与 `Win32_System_Diagnostics_ToolHelp`，`sha2` 统一到 `0.10` 并复用共享异步 HTTP 客户端与 tokio 运行时（exe 体积约 3.48 MB → 3.23 MB）；PiP 滚轮钩子改用缓存的 `ICoreWebView2::BrowserProcessId()` 做 O(1) PID 匹配，仅在画中画激活期间挂载，退出/导航/销毁时卸载，节流改单调时钟；记忆的 PiP 窗口矩形恢复前裁剪到最近显示器工作区；接入 `add_ProcessFailed`（渲染进程退出带 30 秒冷却自动重载，浏览器进程退出弹窗提示）；单实例互斥量改 RAII 释放，仅最小化时 `SW_RESTORE`；`prefs.rs` 写入补 `sync_all` 与短重试，`setPrefs` 缺失 `parseApi` 时保留旧值；`updater.rs` 统一大小写不敏感匹配 `DouyinLaunch.exe` 并在状态损坏且无备份时清理残留目录。

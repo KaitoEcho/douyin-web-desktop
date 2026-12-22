@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicIsize, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -60,7 +60,17 @@ static PIP_MONOTONIC_T0: OnceLock<Instant> = OnceLock::new();
 static PIP_MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static PIP_WHEEL_HOOK: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
 static PIP_LAST_WHEEL_TICK: AtomicU64 = AtomicU64::new(0);
+static PIP_LAST_CLICK_MS: AtomicU64 = AtomicU64::new(0);
+static PIP_LAST_CLICK_CLOSE_CORNER: AtomicBool = AtomicBool::new(false);
 static LAST_RENDER_CRASH_MS: AtomicU64 = AtomicU64::new(0);
+static UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+struct UpdateInProgressGuard;
+impl Drop for UpdateInProgressGuard {
+    fn drop(&mut self) {
+        UPDATE_IN_PROGRESS.store(false, Ordering::Release);
+    }
+}
 
 fn monotonic_ms() -> u64 {
     PIP_MONOTONIC_T0
@@ -80,11 +90,10 @@ fn uninstall_pip_wheel_hook() {
 
 unsafe extern "system" fn pip_mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let mut consumed = false;
-    if code >= 0 && wparam.0 as u32 == WM_MOUSEWHEEL {
+    if code >= 0 && (wparam.0 as u32 == WM_MOUSEWHEEL || wparam.0 as u32 == WM_LBUTTONUP) {
         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-        let delta = ((info.mouseData >> 16) as u16 as i16) as i32;
         let main_hwnd = PIP_MAIN_HWND.load(Ordering::Relaxed);
-        if delta != 0 && main_hwnd != 0 {
+        if main_hwnd != 0 {
             // O(1) PID match against cached ICoreWebView2::BrowserProcessId() — no Toolhelp32
             // snapshot inside WH_MOUSE_LL, avoiding LowLevelHooksTimeout stalls.
             if let Some(pip) = owned_visible_pip_window() {
@@ -99,22 +108,37 @@ unsafe extern "system" fn pip_mouse_hook(code: i32, wparam: WPARAM, lparam: LPAR
                         && info.pt.y >= rect.top
                         && info.pt.y <= rect.bottom;
                     if inside {
-                        // Chromium's native PiP overlay resets its 2.5s controls auto-hide
-                        // timer on every wheel event. Swallow the wheel after handling it
-                        // here so continuous scrolling doesn't keep the controls scrim
-                        // (about 40% black over the whole PiP frame) alive.
-                        consumed = true;
-                        let now = monotonic_ms();
-                        let last = PIP_LAST_WHEEL_TICK.load(Ordering::Relaxed);
-                        if now.saturating_sub(last) >= 650 {
-                            PIP_LAST_WHEEL_TICK.store(now, Ordering::Relaxed);
-                            let dir: usize = if delta > 0 { 1 } else { usize::MAX };
-                            let _ = PostMessageW(
-                                Some(HWND(main_hwnd as *mut core::ffi::c_void)),
-                                WM_APP_PIP_WHEEL,
-                                WPARAM(dir),
-                                LPARAM(0),
-                            );
+                        if wparam.0 as u32 == WM_LBUTTONUP {
+                            // Passively record whether a click on the PiP window landed in
+                            // Chromium's top-right Close (X) corner vs Back-to-Tab area.
+                            // Scale close-corner size gently for 150%-200% DPI physical rects.
+                            let min_side = (rect.right - rect.left).min(rect.bottom - rect.top);
+                            let close_box = (min_side / 4).clamp(64, 110);
+                            let in_close_corner = info.pt.x >= rect.right - close_box
+                                && info.pt.y <= rect.top + close_box;
+                            PIP_LAST_CLICK_CLOSE_CORNER.store(in_close_corner, Ordering::Relaxed);
+                            PIP_LAST_CLICK_MS.store(monotonic_ms().max(1), Ordering::Release);
+                        } else {
+                            let delta = ((info.mouseData >> 16) as u16 as i16) as i32;
+                            if delta != 0 {
+                                // Chromium's native PiP overlay resets its 2.5s controls auto-hide
+                                // timer on every wheel event. Swallow the wheel after handling it
+                                // here so continuous scrolling doesn't keep the controls scrim
+                                // (about 40% black over the whole PiP frame) alive.
+                                consumed = true;
+                                let now = monotonic_ms();
+                                let last = PIP_LAST_WHEEL_TICK.load(Ordering::Relaxed);
+                                if now.saturating_sub(last) >= 650 {
+                                    PIP_LAST_WHEEL_TICK.store(now, Ordering::Relaxed);
+                                    let dir: usize = if delta > 0 { 1 } else { usize::MAX };
+                                    let _ = PostMessageW(
+                                        Some(HWND(main_hwnd as *mut core::ffi::c_void)),
+                                        WM_APP_PIP_WHEEL,
+                                        WPARAM(dir),
+                                        LPARAM(0),
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -609,11 +633,12 @@ struct UserscriptsProbe {
     enabled: usize,
 }
 
-/// 启动前确认 exe 旁的 app/userscripts 存在且至少能读到一个 .js，避免静默注入空脚本集。
-fn probe_userscripts(
+/// 启动前确认 exe 旁的 app/userscripts 存在且至少能读到一个可读 UTF-8 .js，
+/// 同时把已启用的脚本内容一并带出，避免后台构建 init bundle 时二次同步读盘。
+fn probe_and_load_userscripts(
     app_dir: &Path,
     prefs: &prefs::Prefs,
-) -> std::result::Result<UserscriptsProbe, String> {
+) -> std::result::Result<(UserscriptsProbe, Vec<(String, String)>), String> {
     let dir = app_dir.join("userscripts");
     let entries = fs::read_dir(&dir).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -622,25 +647,33 @@ fn probe_userscripts(
             format!("无法读取脚本目录：{}（{e}）", dir.display())
         }
     })?;
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("js"))
+        .collect();
+    files.sort();
+
     let mut readable = 0usize;
     let mut enabled = 0usize;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("js") {
+    let mut loaded: Vec<(String, String)> = Vec::new();
+    for path in files {
+        let Ok(code) = fs::read_to_string(&path) else {
             continue;
-        }
-        if fs::read_to_string(&path).is_err() {
-            continue;
-        }
+        };
         readable += 1;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown.js")
+            .to_string();
         if !prefs
             .disabled_scripts
             .iter()
-            .any(|d| d.as_str() == name.as_ref())
+            .any(|d| d.as_str() == name.as_str())
         {
             enabled += 1;
+            loaded.push((name, code));
         }
     }
     if readable == 0 {
@@ -652,7 +685,15 @@ fn probe_userscripts(
             dir.display()
         ));
     }
-    Ok(UserscriptsProbe { readable, enabled })
+    Ok((UserscriptsProbe { readable, enabled }, loaded))
+}
+
+#[cfg(test)]
+fn probe_userscripts(
+    app_dir: &Path,
+    prefs: &prefs::Prefs,
+) -> std::result::Result<UserscriptsProbe, String> {
+    probe_and_load_userscripts(app_dir, prefs).map(|(probe, _)| probe)
 }
 
 fn show_userscripts_missing_dialog(data_dir: &Path, reason: &str) {
@@ -1196,7 +1237,12 @@ fn run_at_of(content: &str) -> &str {
     "document-idle"
 }
 
-fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> String {
+fn build_init_script(
+    app_dir: &Path,
+    prefs: &prefs::Prefs,
+    data_dir: &Path,
+    preloaded: Option<Vec<(String, String)>>,
+) -> String {
     let prefs_json = serde_json::to_string(prefs).unwrap_or_else(|_| "{}".to_string());
     let save_dir_json = serde_json::to_string(&prefs::resolve_save_dir(prefs))
         .unwrap_or_else(|_| "\"\"".to_string());
@@ -1331,15 +1377,41 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
 })();
 "#;
 
-    let scripts_dir = app_dir.join("userscripts");
-    let mut files: Vec<PathBuf> = fs::read_dir(&scripts_dir)
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok().map(|x| x.path()))
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("js"))
-        .collect();
-    files.sort();
+    let loaded_scripts: Vec<(String, String)> = match preloaded {
+        Some(list) => {
+            for name in &prefs.disabled_scripts {
+                prefs::log_line(data_dir, &format!("init: skip {name} (disabled in prefs)"));
+            }
+            list
+        }
+        None => {
+            let scripts_dir = app_dir.join("userscripts");
+            let mut files: Vec<PathBuf> = fs::read_dir(&scripts_dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.ok().map(|x| x.path()))
+                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("js"))
+                .collect();
+            files.sort();
+            let mut list = Vec::new();
+            for p in files {
+                let name = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("unknown.js")
+                    .to_string();
+                if prefs.disabled_scripts.iter().any(|d| d == &name) {
+                    prefs::log_line(data_dir, &format!("init: skip {name} (disabled in prefs)"));
+                    continue;
+                }
+                if let Ok(code) = fs::read_to_string(&p) {
+                    list.push((name, code));
+                }
+            }
+            list
+        }
+    };
 
     let tracing = trace_enabled();
     let mut early_blocks = Vec::new();
@@ -1348,28 +1420,17 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
     let mut late_names = Vec::new();
     let mut total_bytes: usize = bridge.len() + 4096;
 
-    for p in files {
-        let name = p
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("unknown.js")
-            .to_string();
-        if prefs.disabled_scripts.iter().any(|d| d == &name) {
-            prefs::log_line(data_dir, &format!("init: skip {name} (disabled in prefs)"));
-            continue;
-        }
-        let Ok(code) = fs::read_to_string(&p) else {
-            continue;
-        };
+    for (name, code) in loaded_scripts {
         let is_early = name.starts_with("00-") || run_at_of(&code) == "document-start";
         let kind = if is_early { "early" } else { "late" };
+        let name_js = serde_json::to_string(&name).unwrap_or_else(|_| "\"unknown.js\"".to_string());
         let wrapped = if tracing {
             format!(
-                "(function(){{try{{var __dqs=performance.now();\n{code}\n;try{{window.__dqTrace&&window.__dqTrace(\"script {kind} {name}\",__dqs);}}catch(e){{}}}}catch(e){{console.error(\"[inject {kind}] {name}\",e)}}}})();"
+                "(function(){{try{{var __dqs=performance.now();\n{code}\n;try{{window.__dqTrace&&window.__dqTrace(\"script {kind} \"+{name_js},__dqs);}}catch(e){{}}}}catch(e){{console.error(\"[inject {kind}] \"+{name_js},e)}}}})();"
             )
         } else {
             format!(
-                "(function(){{try{{\n{code}\n;}}catch(e){{console.error(\"[inject {kind}] {name}\",e)}}}})();"
+                "(function(){{try{{\n{code}\n;}}catch(e){{console.error(\"[inject {kind}] \"+{name_js},e)}}}})();"
             )
         };
         total_bytes += wrapped.len() + 1;
@@ -1445,13 +1506,54 @@ fn build_init_script(app_dir: &Path, prefs: &prefs::Prefs, data_dir: &Path) -> S
     out
 }
 
-fn handle_web_message(state: &Rc<AppState>, raw: &str) {
+fn restore_and_focus_main_window(state: &Rc<AppState>) {
+    unsafe {
+        if IsIconic(state.hwnd).as_bool() {
+            let _ = ShowWindow(state.hwnd, SW_RESTORE);
+        } else {
+            let _ = ShowWindow(state.hwnd, SW_SHOW);
+        }
+        let _ = BringWindowToTop(state.hwnd);
+        let _ = SetForegroundWindow(state.hwnd);
+    }
+    if let Some(ctrl) = state.controller.borrow().as_ref() {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = ctrl.SetIsVisible(true);
+            let _ = GetClientRect(state.hwnd, &mut rc);
+            let _ = ctrl.SetBounds(rc);
+            let _ = ctrl.NotifyParentWindowPositionChanged();
+            let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+    }
+}
+
+fn is_trusted_message_source(source: &str) -> bool {
+    is_douyin_url(source)
+}
+
+fn handle_web_message(state: &Rc<AppState>, source: &str, raw: &str) {
     let msg: Value = match serde_json::from_str(raw) {
         Ok(v) => v,
         Err(_) => return,
     };
     let kind = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let rpc_id = msg.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+
+    // Restrict privileged RPCs to trusted Douyin origins so third-party iframes
+    // or unexpected navigations cannot invoke host HTTP, clipboard, or prefs APIs.
+    if kind != "log" && !is_trusted_message_source(source) {
+        prefs::log_line(
+            &state.data_dir,
+            &format!("[security] blocked web message kind={kind} from untrusted origin"),
+        );
+        if rpc_id != 0 {
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                send_rpc_reply(wv, rpc_id, false, json!("untrusted origin"));
+            }
+        }
+        return;
+    }
 
     match kind {
         "log" => {
@@ -1481,8 +1583,29 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
                 }
             }
         }
+        "pipBackToTab" => {
+            PIP_LAST_CLICK_MS.store(0, Ordering::Release);
+            state.pip_active.set(false);
+            state.minimized.set(false);
+            set_pip_wheel_active(false, state.hwnd, &state.data_dir);
+            stop_pip_pin(state);
+            restore_and_focus_main_window(state);
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                set_memory_target_low(wv, false);
+            }
+            prefs::log_line(&state.data_dir, "[pip] back-to-tab -> restored host window");
+        }
         "pipState" => {
             let active = msg.get("payload").and_then(|v| v.as_bool()).unwrap_or(false);
+            let was_active = state.pip_active.get();
+            let last_click = PIP_LAST_CLICK_MS.swap(0, Ordering::AcqRel);
+            // If video was already paused when clicking PiP "Back to tab" (outside top-right
+            // Close X corner), restore and focus the host window instead of keeping it minimized.
+            let recent_back_to_tab_click = !active
+                && was_active
+                && last_click > 0
+                && monotonic_ms().saturating_sub(last_click) <= 700
+                && !PIP_LAST_CLICK_CLOSE_CORNER.load(Ordering::Acquire);
             state.pip_active.set(active);
             set_pip_wheel_active(active, state.hwnd, &state.data_dir);
             if active {
@@ -1494,7 +1617,14 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
             } else {
                 stop_pip_pin(state);
             }
-            if let Some(wv) = state.webview.borrow().as_ref() {
+            if recent_back_to_tab_click {
+                state.minimized.set(false);
+                restore_and_focus_main_window(state);
+                if let Some(wv) = state.webview.borrow().as_ref() {
+                    set_memory_target_low(wv, false);
+                }
+                prefs::log_line(&state.data_dir, "[pip] back-to-tab (paused click) -> restored host window");
+            } else if let Some(wv) = state.webview.borrow().as_ref() {
                 if active {
                     set_memory_target_low(wv, false);
                 } else if state.minimized.get() {
@@ -1544,27 +1674,20 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
                 .get("payload")
                 .and_then(|v| v.as_str())
                 .unwrap_or("{}");
-            let ok = if let Ok(mut next) = serde_json::from_str::<prefs::Prefs>(payload_str) {
+            let ok = {
                 let mut guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
-                if next.save_dir.is_none() {
-                    next.save_dir = guard.save_dir.clone();
+                match prefs::merge_prefs_patch(&guard, payload_str) {
+                    Ok(next) => {
+                        *guard = next.clone();
+                        let res = prefs::write_prefs(&state.data_dir, &next).is_ok();
+                        prefs::log_line(&state.data_dir, &format!("[DouyinSave] prefs saved ok={res}"));
+                        res
+                    }
+                    Err(e) => {
+                        prefs::log_line(&state.data_dir, &format!("[DouyinSave] setPrefs invalid payload: {e}"));
+                        false
+                    }
                 }
-                if next.parse_api.is_none() {
-                    next.parse_api = guard.parse_api.clone();
-                }
-                if next.skipped_version.is_none() {
-                    next.skipped_version = guard.skipped_version.clone();
-                }
-                next.fullscreen_shortcut = match next.fullscreen_shortcut.take() {
-                    Some(raw) => prefs::normalize_fullscreen_shortcut(&raw).or_else(|| guard.fullscreen_shortcut.clone()),
-                    None => guard.fullscreen_shortcut.clone(),
-                };
-                *guard = next.clone();
-                let res = prefs::write_prefs(&state.data_dir, &next).is_ok();
-                prefs::log_line(&state.data_dir, &format!("[DouyinSave] prefs saved ok={res}"));
-                res
-            } else {
-                false
             };
             if let Some(wv) = state.webview.borrow().as_ref() {
                 send_rpc_reply(wv, rpc_id, true, json!(ok));
@@ -1723,9 +1846,21 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
             }
         }
         "startUpdate" => {
+            if UPDATE_IN_PROGRESS.swap(true, Ordering::AcqRel) {
+                if let Some(wv) = state.webview.borrow().as_ref() {
+                    send_rpc_reply(
+                        wv,
+                        rpc_id,
+                        true,
+                        json!({ "ok": false, "error": "更新正在进行中，请稍候。" }),
+                    );
+                }
+                return;
+            }
             let hwnd_raw = state.hwnd.0 as usize;
             let data_dir = state.data_dir.clone();
             std::thread::spawn(move || {
+                let _guard = UpdateInProgressGuard;
                 let out = match updater::prepare_update(&data_dir) {
                     Ok(v) => v,
                     Err(e) => {
@@ -1760,6 +1895,19 @@ fn handle_web_message(state: &Rc<AppState>, raw: &str) {
     }
 }
 
+fn show_webview2_init_error_dialog(data_dir: &Path, detail: &str) {
+    let log_path = data_dir.join("launcher.log");
+    let text = format!(
+        "无法初始化 Microsoft Edge WebView2 运行时，页面无法加载。\r\n\r\n详情：{detail}\r\n\r\n请确认系统已安装 Microsoft Edge WebView2 Runtime（可从 https://developer.microsoft.com/microsoft-edge/webview2/ 下载安装）后重试。\r\n\r\n日志：{}",
+        log_path.display()
+    );
+    let text_h = HSTRING::from(text);
+    let caption_h = HSTRING::from("抖音桌面版 · WebView2 初始化失败");
+    unsafe {
+        let _ = MessageBoxW(None, &text_h, &caption_h, MB_OK | MB_ICONERROR);
+    }
+}
+
 fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
     std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF0F0F10");
     let _ = fs::create_dir_all(&profile_dir);
@@ -1783,9 +1931,10 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
     let state_env = state.clone();
     let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
         move |result, env| {
-            if result.is_err() {
-                prefs::log_line(&state_env.data_dir, &format!("env init failed: {result:?}"));
+            if let Err(ref e) = result {
+                prefs::log_line(&state_env.data_dir, &format!("env init failed: {e:?}"));
                 startup_log(&state_env.data_dir, "webview: environment failed");
+                show_webview2_init_error_dialog(&state_env.data_dir, &format!("Environment error: {e:?}"));
                 return Ok(());
             }
             let Some(env) = env else { return Ok(()) };
@@ -1796,9 +1945,10 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
 
             let ctrl_handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
                 move |res, ctrl| {
-                    if res.is_err() {
-                        prefs::log_line(&state_ctrl.data_dir, &format!("ctrl failed: {res:?}"));
+                    if let Err(ref e) = res {
+                        prefs::log_line(&state_ctrl.data_dir, &format!("ctrl failed: {e:?}"));
                         startup_log(&state_ctrl.data_dir, "webview: controller failed");
+                        show_webview2_init_error_dialog(&state_ctrl.data_dir, &format!("Controller error: {e:?}"));
                         return Ok(());
                     }
                     let Some(ctrl) = ctrl else { return Ok(()) };
@@ -1839,6 +1989,7 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                             let _ = settings.SetIsStatusBarEnabled(false);
                             let _ = settings.SetIsBuiltInErrorPageEnabled(true);
                             let _ = settings.SetAreDevToolsEnabled(true);
+                            let _ = settings.SetAreHostObjectsAllowed(false);
                             if let Ok(s8) = settings.cast::<ICoreWebView2Settings8>() {
                                 let _ = s8.SetIsReputationCheckingRequired(false);
                             }
@@ -1850,7 +2001,7 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                         Some(handle) => handle.join().unwrap_or_default(),
                         None => {
                             let g = state_ctrl.prefs.lock().unwrap_or_else(|e| e.into_inner());
-                            build_init_script(&app_dir_c, &g, &state_ctrl.data_dir)
+                            build_init_script(&app_dir_c, &g, &state_ctrl.data_dir, None)
                         }
                     };
                     trace(&state_ctrl.data_dir, "init script ready");
@@ -1880,12 +2031,20 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                     let msg_handler = WebMessageReceivedEventHandler::create(Box::new(
                         move |_, args| {
                             if let Some(args) = args {
+                                let mut src_pw = PWSTR::null();
+                                let source = if unsafe { args.Source(&mut src_pw) }.is_ok() {
+                                    let s = unsafe { src_pw.to_string() }.unwrap_or_default();
+                                    unsafe { CoTaskMemFree(Some(src_pw.0 as *const _)) };
+                                    s
+                                } else {
+                                    String::new()
+                                };
                                 let mut pw = PWSTR::null();
                                 if unsafe { args.TryGetWebMessageAsString(&mut pw) }.is_ok() {
                                     let msg = unsafe { pw.to_string() };
                                     unsafe { CoTaskMemFree(Some(pw.0 as *const _)) };
                                     if let Ok(s) = msg {
-                                        handle_web_message(&state_msg, &s);
+                                        handle_web_message(&state_msg, &source, &s);
                                     }
                                 }
                             }
@@ -1905,8 +2064,8 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                                 let uri_res = unsafe { pw.to_string() };
                                 unsafe { CoTaskMemFree(Some(pw.0 as *const _)) };
                                 if let Ok(uri) = uri_res {
-                                    let _ = unsafe { args.SetHandled(true) };
                                     if is_douyin_url(&uri) {
+                                        let _ = unsafe { args.SetHandled(true) };
                                         if let Some(wv) = sender {
                                             let u = HSTRING::from(uri);
                                             unsafe {
@@ -1916,6 +2075,7 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                                     } else if uri.starts_with("https://")
                                         || uri.starts_with("http://")
                                     {
+                                        let _ = unsafe { args.SetHandled(true) };
                                         let u = HSTRING::from(uri);
                                         unsafe {
                                             ShellExecuteW(
@@ -1939,6 +2099,7 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
 
                     let mut pf_token = 0i64;
                     let d_pf = state_ctrl.data_dir.clone();
+                    let state_pf = state_ctrl.clone();
                     let pf_handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
                         let Some(args) = args else { return Ok(()) };
                         let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
@@ -1968,6 +2129,16 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                                 if let Some(wv) = sender {
                                     prefs::log_line(&d_pf, "[webview] attempting auto Reload after renderer exit");
                                     let _ = unsafe { wv.Reload() };
+                                }
+                            }
+                        } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED {
+                            // Refresh controller bounds/position to re-attach DirectComposition swapchain after GPU reset.
+                            if let Some(ctrl) = state_pf.controller.borrow().as_ref() {
+                                let mut rc = RECT::default();
+                                unsafe {
+                                    let _ = GetClientRect(state_pf.hwnd, &mut rc);
+                                    let _ = ctrl.SetBounds(rc);
+                                    let _ = ctrl.NotifyParentWindowPositionChanged();
                                 }
                             }
                         } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
@@ -2062,7 +2233,10 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
             ));
 
             unsafe {
-                let _ = env.CreateCoreWebView2Controller(state_env.hwnd, &ctrl_handler);
+                if let Err(e) = env.CreateCoreWebView2Controller(state_env.hwnd, &ctrl_handler) {
+                    prefs::log_line(&state_env.data_dir, &format!("CreateCoreWebView2Controller call failed: {e:?}"));
+                    show_webview2_init_error_dialog(&state_env.data_dir, &format!("{e:?}"));
+                }
             }
             startup_log(&state_env.data_dir, "webview: controller requested");
             trace(&state_env.data_dir, "CreateCoreWebView2Controller requested");
@@ -2072,12 +2246,15 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
 
     startup_log(&state.data_dir, "webview: environment requested");
     unsafe {
-        let _ = CreateCoreWebView2EnvironmentWithOptions(
+        if let Err(e) = CreateCoreWebView2EnvironmentWithOptions(
             None,
             &profile_h,
             &env_opts,
             &handler,
-        );
+        ) {
+            prefs::log_line(&state.data_dir, &format!("CreateCoreWebView2EnvironmentWithOptions call failed: {e:?}"));
+            show_webview2_init_error_dialog(&state.data_dir, &format!("{e:?}"));
+        }
     }
     trace(
         &state.data_dir,
@@ -2167,8 +2344,47 @@ unsafe extern "system" fn wnd_proc(
                     } else if wparam.0 == SIZE_RESTORED as usize
                         || wparam.0 == SIZE_MAXIMIZED as usize
                     {
-                        state.minimized.set(false);
+                        let was_minimized = state.minimized.replace(false);
                         set_memory_target_low(wv, false);
+                        if was_minimized {
+                            if let Some(ctrl) = state.controller.borrow().as_ref() {
+                                let mut rc = RECT::default();
+                                unsafe {
+                                    let _ = ctrl.SetIsVisible(true);
+                                    let _ = GetClientRect(hwnd, &mut rc);
+                                    let _ = ctrl.SetBounds(rc);
+                                    let _ = ctrl.NotifyParentWindowPositionChanged();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            if lparam.0 != 0 {
+                let suggested = unsafe { &*(lparam.0 as *const RECT) };
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                if let Some(ctrl) = state.controller.borrow().as_ref() {
+                    let mut rc = RECT::default();
+                    unsafe {
+                        let _ = GetClientRect(hwnd, &mut rc);
+                        let _ = ctrl.SetBounds(rc);
+                        let _ = ctrl.NotifyParentWindowPositionChanged();
                     }
                 }
             }
@@ -2293,6 +2509,12 @@ fn main() {
 
     let app_dir = prefs::resolve_app_dir();
     let data_dir = prefs::resolve_data_dir();
+    {
+        let panic_log_dir = data_dir.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            prefs::log_line(&panic_log_dir, &format!("[panic] {info}"));
+        }));
+    }
     let profile_dir = prefs::resolve_profile_dir(&data_dir);
     let initial_prefs = prefs::read_prefs(&data_dir);
     prefs::log_line(
@@ -2300,29 +2522,35 @@ fn main() {
         &format!("boot v{} (WebView2 + verbatim userscripts)", env!("CARGO_PKG_VERSION")),
     );
     trace(&data_dir, "main start: dirs+prefs ready");
-    match probe_userscripts(&app_dir, &initial_prefs) {
-        Ok(probe) => prefs::log_line(
-            &data_dir,
-            &format!(
-                "[userscripts] dir=\"{}\" readable={} enabled={}",
-                app_dir.join("userscripts").display(),
-                probe.readable,
-                probe.enabled
-            ),
-        ),
+    let preloaded_scripts = match probe_and_load_userscripts(&app_dir, &initial_prefs) {
+        Ok((probe, scripts)) => {
+            prefs::log_line(
+                &data_dir,
+                &format!(
+                    "[userscripts] dir=\"{}\" readable={} enabled={}",
+                    app_dir.join("userscripts").display(),
+                    probe.readable,
+                    probe.enabled
+                ),
+            );
+            scripts
+        }
         Err(reason) => {
             prefs::log_line(&data_dir, &format!("[userscripts] FAIL {reason}"));
             show_userscripts_missing_dialog(&data_dir, &reason);
             return;
         }
-    }
+    };
 
-    // Build the document-start bundle off the UI thread while WebView2 boots.
+    // Build the document-start bundle off the UI thread while WebView2 boots,
+    // reusing the already-read script contents so each file is only read once.
     let init_script_handle = {
         let app_dir_s = app_dir.clone();
         let data_dir_s = data_dir.clone();
         let prefs_s = initial_prefs.clone();
-        std::thread::spawn(move || build_init_script(&app_dir_s, &prefs_s, &data_dir_s))
+        std::thread::spawn(move || {
+            build_init_script(&app_dir_s, &prefs_s, &data_dir_s, Some(preloaded_scripts))
+        })
     };
 
     unsafe {
@@ -2655,5 +2883,14 @@ mod tests {
                 h: 1032,
             }
         );
+    }
+
+    #[test]
+    fn trusted_message_source_allows_douyin_and_blocks_external() {
+        assert!(is_trusted_message_source("https://www.douyin.com/?recommend=1"));
+        assert!(is_trusted_message_source("https://live.douyin.com/12345"));
+        assert!(!is_trusted_message_source("https://evil.example.com/"));
+        assert!(!is_trusted_message_source("https://douyin.com.evil.example/"));
+        assert!(!is_trusted_message_source(""));
     }
 }

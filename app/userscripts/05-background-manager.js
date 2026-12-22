@@ -27,8 +27,14 @@
     else resumeVisibility();
   });
   document.addEventListener('leavepictureinpicture', function () {
-    if (window.__DWD_PIP_SWITCHING__) return;
-    if (state.hidden) pauseForBackground(true);
+    if (window.__DWD_PIP_SWITCHING__ || window.__DWD_PIP_BACK_TO_TAB__) return;
+    if (!state.hidden) return;
+    // Wait briefly so 23-pip can detect Chromium's "Back to tab" (which keeps video playing)
+    // and ask the host to restore the window before background-pause stops playback.
+    setTimeout(function () {
+      if (window.__DWD_PIP_SWITCHING__ || window.__DWD_PIP_BACK_TO_TAB__) return;
+      if (state.hidden && document.visibilityState === 'hidden') pauseForBackground(true);
+    }, 110);
   }, true);
   if (document.visibilityState === 'hidden') pauseForBackground();
 })();

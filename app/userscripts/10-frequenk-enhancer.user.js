@@ -3630,7 +3630,7 @@
         if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.isContentEditable) {
           return;
         }
-        if (e.key === "=") {
+        if (e.key === "=" && !e.ctrlKey && !e.altKey && !e.metaKey) {
           const isEnabled = !this.config.isEnabled("skipLive");
           this.config.setEnabled("skipLive", isEnabled);
           UIManager.updateToggleButtons("skip-live-button", isEnabled);

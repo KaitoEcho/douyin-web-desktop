@@ -13,7 +13,7 @@ static PREFS_IO_LOCK: Mutex<()> = Mutex::new(());
 
 pub const DEFAULT_PARSE_API: &str = "https://parse.rcuts.com:8443/v1/parse";
 pub const PREFS_SCHEMA_VERSION: u64 = 1;
-const KNOWN_PREF_KEYS: [&str; 14] = [
+const KNOWN_PREF_KEYS: [&str; 15] = [
     "media",
     "music",
     "cover",
@@ -28,6 +28,7 @@ const KNOWN_PREF_KEYS: [&str; 14] = [
     "abLoopEnabled",
     "abLoopAutoJump",
     "pipEnabled",
+    "videoFilterEnabled",
 ];
 
 /// 默认关闭的增强类脚本：用户需在设置中显式开启，自行承担平台协议与使用风险。
@@ -35,6 +36,7 @@ pub const DEFAULT_DISABLED_SCRIPTS: &[&str] = &[
     "10-frequenk-enhancer.user.js",
     "17-glass-nav.js",
     "21-emoji-manager.js",
+    "25-favorites-archive.user.js",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +137,8 @@ pub struct Prefs {
     pub ab_loop_auto_jump: bool,
     #[serde(rename = "pipEnabled")]
     pub pip_enabled: bool,
+    #[serde(rename = "videoFilterEnabled")]
+    pub video_filter_enabled: bool,
     pub disabled_scripts: Vec<String>,
 }
 
@@ -154,6 +158,7 @@ impl Default for Prefs {
             ab_loop_enabled: true,
             ab_loop_auto_jump: true,
             pip_enabled: false,
+            video_filter_enabled: false,
             disabled_scripts: default_disabled_scripts(),
         }
     }
@@ -234,7 +239,13 @@ pub fn default_save_dir() -> String {
             return t.to_string();
         }
     }
-    if Path::new("D:\\").exists() {
+    let d_root = Path::new("D:\\");
+    if d_root.exists()
+        && fs::read_dir(d_root).is_ok()
+        && fs::metadata(d_root)
+            .map(|m| !m.permissions().readonly())
+            .unwrap_or(false)
+    {
         return "D:\\Media\\Douyin".to_string();
     }
     if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -316,8 +327,90 @@ fn prefs_from_data(data: &Map<String, Value>) -> Prefs {
         ab_loop_enabled: as_bool_or(data, "abLoopEnabled", defaults.ab_loop_enabled),
         ab_loop_auto_jump: as_bool_or(data, "abLoopAutoJump", defaults.ab_loop_auto_jump),
         pip_enabled: as_bool_or(data, "pipEnabled", defaults.pip_enabled),
+        video_filter_enabled: as_bool_or(data, "videoFilterEnabled", defaults.video_filter_enabled),
         disabled_scripts,
     }
+}
+
+/// Applies a partial or full JSON object update from the renderer onto `current`.
+/// - Omitted keys preserve `current`'s value.
+/// - Explicit `null` or empty string on optional string fields (`saveDir`, `parseApi`,
+///   `skippedVersion`, `fullscreenShortcut`) clears them to `None`.
+/// - Malformed individual fields fall back to `current` instead of rejecting the whole save.
+pub fn merge_prefs_patch(current: &Prefs, raw_json: &str) -> Result<Prefs, String> {
+    let root: Value = serde_json::from_str(raw_json).map_err(|e| e.to_string())?;
+    let obj = root
+        .as_object()
+        .ok_or_else(|| "prefs payload must be a JSON object".to_string())?;
+    let mut next = current.clone();
+
+    fn patch_bool(obj: &Map<String, Value>, key: &str, target: &mut bool) {
+        if let Some(v) = obj.get(key).and_then(Value::as_bool) {
+            *target = v;
+        }
+    }
+    fn patch_opt_string(obj: &Map<String, Value>, key: &str, target: &mut Option<String>) {
+        if let Some(v) = obj.get(key) {
+            match v {
+                Value::Null => *target = None,
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        *target = None;
+                    } else {
+                        *target = Some(s.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    patch_bool(obj, "media", &mut next.media);
+    patch_bool(obj, "music", &mut next.music);
+    patch_bool(obj, "cover", &mut next.cover);
+    patch_bool(obj, "music_cover", &mut next.music_cover);
+    patch_bool(obj, "avatar", &mut next.avatar);
+    patch_bool(obj, "text", &mut next.text);
+    patch_bool(obj, "abLoopEnabled", &mut next.ab_loop_enabled);
+    patch_bool(obj, "abLoopAutoJump", &mut next.ab_loop_auto_jump);
+    patch_bool(obj, "pipEnabled", &mut next.pip_enabled);
+    patch_bool(obj, "videoFilterEnabled", &mut next.video_filter_enabled);
+
+    patch_opt_string(obj, "saveDir", &mut next.save_dir);
+    patch_opt_string(obj, "parseApi", &mut next.parse_api);
+    patch_opt_string(obj, "skippedVersion", &mut next.skipped_version);
+    if let Some(v) = obj.get("fullscreenShortcut") {
+        match v {
+            Value::Null => next.fullscreen_shortcut = None,
+            Value::String(s) if s.trim().is_empty() => next.fullscreen_shortcut = None,
+            Value::String(s) => {
+                if let Some(norm) = normalize_fullscreen_shortcut(s) {
+                    next.fullscreen_shortcut = Some(norm);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(Value::Array(items)) = obj.get("disabled_scripts") {
+        let mut out = Vec::with_capacity(items.len());
+        let mut all_strings = true;
+        for item in items {
+            match item.as_str() {
+                Some(s) => out.push(s.to_string()),
+                None => {
+                    all_strings = false;
+                    break;
+                }
+            }
+        }
+        if all_strings {
+            next.disabled_scripts = out;
+        }
+    }
+
+    Ok(next)
 }
 
 fn unknown_fields(data: &Map<String, Value>) -> Map<String, Value> {
@@ -661,12 +754,13 @@ mod tests {
             ab_loop_enabled: false,
             ab_loop_auto_jump: false,
             pip_enabled: true,
+            video_filter_enabled: true,
             disabled_scripts: vec![],
         };
         write_prefs(&td.path, &p).unwrap();
         let stored = read_raw(&td);
         let root = stored.as_object().unwrap();
-        assert_eq!(root.len(), 15, "flat v1 stores schemaVersion plus the fourteen preference keys");
+        assert_eq!(root.len(), 16, "flat v1 stores schemaVersion plus the fifteen preference keys");
         assert_eq!(root["schemaVersion"], json!(PREFS_SCHEMA_VERSION));
         assert!(root.get("data").is_none(), "canonical storage is flat, not an envelope");
         assert_eq!(
@@ -925,8 +1019,9 @@ mod tests {
 
     #[test]
     fn removed_assistant_script_is_not_default_disabled() {
-        assert_eq!(DEFAULT_DISABLED_SCRIPTS.len(), 3);
+        assert_eq!(DEFAULT_DISABLED_SCRIPTS.len(), 4);
         assert!(!DEFAULT_DISABLED_SCRIPTS.contains(&"18-hide-assistant.js"));
+        assert!(DEFAULT_DISABLED_SCRIPTS.contains(&"25-favorites-archive.user.js"));
     }
 
     #[test]
@@ -947,5 +1042,39 @@ mod tests {
         let loaded = read_prefs(&td.path);
         assert!(loaded.disabled_scripts.is_empty());
         assert_eq!(loaded.fullscreen_shortcut.as_deref(), Some("Ctrl+Alt+F"));
+    }
+
+    #[test]
+    fn merge_prefs_patch_preserves_omitted_and_clears_explicit_null_or_empty() {
+        let cur = Prefs {
+            save_dir: Some("D:\\Media\\Douyin".to_string()),
+            parse_api: Some("https://parse.example.invalid/v1".to_string()),
+            skipped_version: Some("2.7.0".to_string()),
+            fullscreen_shortcut: Some("Ctrl+Alt+F".to_string()),
+            video_filter_enabled: false,
+            disabled_scripts: vec![],
+            ..Prefs::default()
+        };
+
+        // Omitted optional fields stay preserved; videoFilterEnabled updates cleanly.
+        let p1 = merge_prefs_patch(&cur, r#"{"videoFilterEnabled":true}"#).unwrap();
+        assert!(p1.video_filter_enabled);
+        assert_eq!(p1.save_dir.as_deref(), Some("D:\\Media\\Douyin"));
+        assert_eq!(p1.parse_api.as_deref(), Some("https://parse.example.invalid/v1"));
+        assert_eq!(p1.skipped_version.as_deref(), Some("2.7.0"));
+        assert_eq!(p1.fullscreen_shortcut.as_deref(), Some("Ctrl+Alt+F"));
+        assert!(p1.disabled_scripts.is_empty());
+
+        // Explicit null or empty string clears optional fields; malformed field falls back safely.
+        let p2 = merge_prefs_patch(
+            &p1,
+            r#"{"parseApi":"","saveDir":null,"skippedVersion":"","fullscreenShortcut":null,"media":"not-a-bool"}"#,
+        )
+        .unwrap();
+        assert!(p2.parse_api.is_none());
+        assert!(p2.save_dir.is_none());
+        assert!(p2.skipped_version.is_none());
+        assert!(p2.fullscreen_shortcut.is_none());
+        assert_eq!(p2.media, p1.media);
     }
 }

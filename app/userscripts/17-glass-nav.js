@@ -113,16 +113,40 @@
     }, 220);
   }
 
+  function onRouteChange() {
+    if (!container0 || !container0.isConnected) {
+      watchBody();
+      scan();
+    }
+  }
+
   function boot() {
+    if (location.hostname === 'live.douyin.com') return;
     watchBody();
     scan();
-    window.addEventListener('popstate', function () {
-      if (!container0 || !container0.isConnected) {
-        watchBody();
-        scan();
+    // Stop permanent body subtree observation after 15s on routes without a left nav (e.g. /video/ detail).
+    setTimeout(function () {
+      if (!container0 && bodyObs) {
+        bodyObs.disconnect();
+        bodyObs = null;
       }
-    });
-    console.log('[DouyinSave] nativenav v2.1 boot (scoped observer, only 4 hidden)');
+    }, 15000);
+    window.addEventListener('popstate', onRouteChange);
+    try {
+      var origPush = history.pushState;
+      var origReplace = history.replaceState;
+      history.pushState = function () {
+        var r = origPush.apply(this, arguments);
+        setTimeout(onRouteChange, 120);
+        return r;
+      };
+      history.replaceState = function () {
+        var r = origReplace.apply(this, arguments);
+        setTimeout(onRouteChange, 120);
+        return r;
+      };
+    } catch (e) {}
+    console.log('[DouyinSave] nativenav v2.2 boot (scoped observer + SPA hook, only 4 hidden)');
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });

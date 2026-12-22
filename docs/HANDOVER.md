@@ -317,6 +317,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -NotesFi
   - `21-emoji-manager.js`：修正打开管理界面时 Host `z-index` 被其他悬浮控件压住的问题并接入 `dwd-popup-open` 互斥；补齐下载/加载/删除并发互斥与 `lbDelete` 禁用；关闭及回收卡片时释放 `img.src` 并清理已删除项的 `fileCache`；静态图转 GIF 也遵守 `GIF_MAX_SIDE` 并使用 `gif.bytesView()`；避免 `dragTick`/`updateDragSelection` 同帧双读 rect；避免重复绑定全局监听与 `ResizeObserver` 泄漏；有 `__dyHttp` 时跳过重复 `gmFetchBlob` 调用。
 - **未做与待实测**：以上改动已通过 `cargo test` 41/41、`cargo build --release`、`node --check` 10/10 与 `node --test scripts/rnd-tests/userscript-all.test.mjs` 26/26；尚未做真实 WebView2 端到端交互/截图/PiP/更新回滚实测，也未提交、未推送、未发版。
 
+## 9.2 架构优化与 P1 功能补全记录（本地工作区，未发版）
+
+基于全仓静态审计、本机 `launcher.log` 启动遥测及开源生态调研（WebView2Feedback、Tauri/wry、Pake、h5player、Douyin Player Toolkit、DouyinDataReview）完成以下改进：
+
+- **Rust 宿主启动、安全与稳定性加固**：
+  - `main.rs`：`probe_and_load_userscripts()` 单次读盘并直接把已加载脚本内容传递给后台 `build_init_script()`，消除启动期主线程 + 后台线程双倍同步读盘；修复 `build_init_script` 脚本名原始字符串拼接，改用 `serde_json::to_string` 转义；`WebMessageReceivedEventHandler` 校验 `args.Source()` 来源白名单，阻断非抖音源调用特权 RPC（`http`/`copyLoginCookies`/`setDir`/`setPrefs`/`save`/`startUpdate`）；启用 `SetAreHostObjectsAllowed(false)`；WebView2 环境/控制器初始化失败改为原生 `MessageBoxW` 报错而非静默黑窗；接入 `std::panic::set_hook` 写盘；`WM_SIZE` 从最小化恢复时调用 `SetIsVisible(true)` + `SetBounds` + `NotifyParentWindowPositionChanged` 修复偶发恢复黑屏；补齐 `WM_DPICHANGED` 与 `GPU_PROCESS_EXITED` 表面恢复；`NewWindowRequested` 仅拦截 `http(s)` 不吞 `blob:`/`about:blank`；`startUpdate` 增加 `UPDATE_IN_PROGRESS` 并发锁。
+  - `prefs.rs`：新增 `videoFilterEnabled`（默认 `false`）与默认禁用脚本 `25-favorites-archive.user.js`；新增 `merge_prefs_patch()`，支持显式 `null`/空串清空 `saveDir`/`parseApi`/`skippedVersion`/`fullscreenShortcut` 且单字段非法不整包失败；`default_save_dir()` 校验 `D:\` 可读且非只读再回退 `D:\Media\Douyin`。
+  - `downloader.rs`：共享 Tokio 运行时增至 4 worker；修复 `download_stream_with_policy` 重试循环上限逻辑；`STEM_LOCK` + 全选中扩展名与 `.part` 碰撞检测修复并发保存同名覆盖；`SaveRequest` 新增可选 `directData`，支持页面被动捕获直连下载，失败（0 文件）自动回退第三方 `parseApi`。
+  - `updater.rs`：`DouyinLaunch.exe` 替换增加 6×200ms 重试抵御杀软扫描锁；`background_check_and_prefetch` 复用已拉取的 `ReleaseInfo` 消除双倍 GitHub API 请求。
+  - `build.rs` / `scripts/build-portable.ps1`：补齐 `cargo:rerun-if-changed=../app/assets/douyin.ico`；便携包构建改为动态读取 `VERSION` 文件，消除硬编码版本漂移。
+- **用户脚本内存泄漏、重排与冲突修复**：
+  - `00-gm-shim.js`：`observedNodes` 改用 `WeakSet`，根治长会话滚动后离屏 `.xgplayer` DOM 节点持续泄漏；`findModalBar` 收缩为 `.danmakuContainer` 与直接子节点遍历，消除 `querySelectorAll('*')` 重排；`GM_xmlhttpRequest` 回退分支补齐 `arraybuffer` 与 `responseHeaders`；`GM_setClipboard` 捕获拒绝 Promise；文档起始阶段安装有界 LRU（上限 300）被动网络捕获器 `window.__DWD_AWEME_CACHE__`（仅监听页面自身 `/aweme/v1/web/` 响应 + React Fiber 兜底，不主动发起签名请求）。
+  - `16-save-video.js`：接入 `window.__DWD_AWEME_CACHE__` 直连解析，补齐 `snap.bestEl` 引用与 `dwd-popup-open` 浮层互斥。
+  - `22-ab-loop.user.js`：`watch()` 改为缓存已绑定视频并按 250ms 节流重探，消除 60fps 全量 `querySelectorAll('video')` + `getBoundingClientRect()` 强制回流。
+  - `11-akface-fullscreen.user.js`：10 号增强启用时自动让渡清晰度控制避免抢点，过滤「登录即享/VIP」选项，对 `mousemove` 做 150ms 节流并兼容已加载的 `readyState`。
+  - `17-glass-nav.js`：跳过 `live.douyin.com`，无左侧导航路由 15s 后自动断开 `body` `MutationObserver`，并接入 `pushState`/`replaceState` SPA 恢复。
+  - `10-frequenk-enhancer.user.js`：`=` 快捷键忽略 `Ctrl`/`Alt`/`Meta` 修饰键，不再与 `Ctrl+=` 缩放冲突。
+- **P1 候选功能落地**：
+  - `app/userscripts/24-video-filter.user.js`（MIT，默认关闭，设置 → 增强独立开关 `videoFilterEnabled`）：亮度/对比度/饱和度/色相/模糊/缩放/旋转/水平与垂直镜像、一键恢复、无全局快捷键、自动跟随切条与浮层互斥。
+  - `app/userscripts/25-favorites-archive.user.js`（MIT，默认禁用脚本，设置 → 常规开启）：严格只读的喜欢/收藏本地 IndexedDB 归档库，被动采集用户浏览的喜欢与收藏接口，提供离线搜索/筛选/排序与 UTF-8 BOM CSV / JSON 导出，零服务端写操作。
+- **验证基线（本轮已实测，尚未真实 WebView2 交互验收、未提交/未推送/未发版）**：`cargo test` 43/43 通过、`node --check` 12/12 通过、`node --test scripts/rnd-tests/userscript-all.test.mjs` 29/29 通过、`cargo build --release` 通过。
+
 ## 10. 交接完成检查
 
 - [ ] 能说清用户装到的 ZIP 里实际包含什么，以及 `.sig` 为什么存在。

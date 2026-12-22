@@ -119,16 +119,25 @@
     }
   }
 
-  document.addEventListener("DOMContentLoaded", () => {
+  function bootAkface() {
     updateStyle();
     initShowAndClear();
     switchMaxResolution();
-  });
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootAkface, { once: true });
+  } else {
+    bootAkface();
+  }
 
   // 设置高分辨率
   let setTimeoutFlg = null;
   let resolutionRetryCount = 0;
   const switchMaxResolution = (resetRetries = false) => {
+    // 若 10 号网页体验增强已启用，交由其统一管理画质，避免两个脚本抢点清晰度。
+    if (window.__DY_ENHANCER__ && typeof window.__DY_ENHANCER__.available === "function" && window.__DY_ENHANCER__.available()) {
+      return;
+    }
     if (resetRetries) resolutionRetryCount = 0;
     if (setTimeoutFlg) {
       clearTimeout(setTimeoutFlg);
@@ -158,7 +167,8 @@
     ).filter(
       (el) =>
         el.textContent &&
-        /(4K|2K|1080P|720P|540P|智能)/i.test(el.textContent.trim())
+        /(4K|2K|1080P|720P|540P|智能)/i.test(el.textContent.trim()) &&
+        !/登录|VIP|专享|大会员/i.test(el.textContent)
     );
 
     if (resolutionOptions.length > 0) {
@@ -197,13 +207,19 @@
       return;
     }
     let idleTimer = null; // 专门负责静止倒计时的定时器
-    // 核心：重置静止计时器
+    let lastMoveAt = 0;
+    // 核心：重置静止计时器（150ms 节流避免高频 mousemove 重排）
     function resetIdleTimer() {
+      const now = performance.now();
+      if (now - lastMoveAt < 150) return;
+      lastMoveAt = now;
       // 只要鼠标在动，就清除之前的“消亡”定时器
       clearTimeout(idleTimer);
 
       // 只要检测到动静，确保它处于显示状态
-      hoverArea.classList.add("js-ks-show");
+      if (!hoverArea.classList.contains("js-ks-show")) {
+        hoverArea.classList.add("js-ks-show");
+      }
 
       // 重新开始 2 秒倒计时，2秒内如果没有任何 mousemove 发生，就执行隐藏
       idleTimer = setTimeout(() => {

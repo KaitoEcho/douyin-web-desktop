@@ -3,3 +3,4 @@
 import './userscript.test.mjs';
 import './userscript-visibility.test.mjs';
 import './userscript-resolution.test.mjs';
+import './userscript-core.test.mjs';
