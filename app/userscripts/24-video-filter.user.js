@@ -345,7 +345,8 @@
       if (panelOpen) closePanel();
     });
     window.addEventListener('dwd-float-placement', function (ev) {
-      if (ev && ev.detail && ev.detail.placement === 'modal' && panelOpen) closePanel();
+      var pl = ev && ev.detail && ev.detail.placement;
+      if ((pl === 'modal' || pl === 'overlay') && panelOpen) closePanel();
     });
     window.addEventListener('dwd-video-filter-settings', function (ev) {
       if (ev && ev.detail && typeof ev.detail.enabled === 'boolean') applyEnabled(ev.detail.enabled);

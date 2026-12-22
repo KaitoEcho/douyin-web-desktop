@@ -697,6 +697,10 @@
       if (id === 'save-video') return;
       if (panel && panel.style.display === 'block') close();
     });
+    window.addEventListener('dwd-float-placement', function (ev) {
+      var pl = ev && ev.detail && ev.detail.placement;
+      if (pl === 'overlay' && panel && panel.style.display === 'block') close();
+    });
 
     console.log('[DouyinSave] v' + VERSION + ' button mounted prefs=' + JSON.stringify(prefs));
   }

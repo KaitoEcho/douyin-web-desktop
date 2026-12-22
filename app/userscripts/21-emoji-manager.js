@@ -1217,6 +1217,7 @@ button { -webkit-tap-highlight-color: transparent; }
     ensureUI();
     window.dispatchEvent(new CustomEvent('dwd-popup-open', { detail: 'emoji' }));
     state.open = true;
+    if (window.__DWD_DOCK__) window.__DWD_DOCK__.setPopupOpen('emoji', true);
     if (host) host.style.zIndex = HOST_Z_OPEN;
     els.overlay.classList.remove('hidden');
     if (fabBtnTimer) { clearTimeout(fabBtnTimer); fabBtnTimer = 0; }
@@ -1241,6 +1242,7 @@ button { -webkit-tap-highlight-color: transparent; }
     closeLightbox();
     closeDialog();
     state.open = false;
+    if (window.__DWD_DOCK__) window.__DWD_DOCK__.setPopupOpen('emoji', false);
     if (host) host.style.zIndex = HOST_Z_FAB;
     if (els.overlay) els.overlay.classList.add('hidden');
     clearMounted();

@@ -778,9 +778,10 @@
       applySettings(readSettings());
     });
     window.addEventListener('dwd-float-placement', function (ev) {
-      if (!ev.detail || ev.detail.placement !== 'modal') return;
+      var pl = ev && ev.detail && ev.detail.placement;
+      if (pl !== 'modal' && pl !== 'overlay') return;
       if (state.panelOpen) closePanel();
-      if (state.active || state.a !== null || state.b !== null) {
+      if (pl === 'modal' && (state.active || state.a !== null || state.b !== null)) {
         state.a = null;
         state.b = null;
         state.active = false;

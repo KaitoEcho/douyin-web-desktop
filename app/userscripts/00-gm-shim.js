@@ -408,7 +408,7 @@
       root.classList.toggle('dwd-modal-ui-active', visible);
     }
     function findModalBar(vw, vh) {
-      var players = document.querySelectorAll('.modalPlayer');
+      var players = document.querySelectorAll('.modalPlayer, .isCssFullScreen [data-e2e="feed-active-video"], .isCssFullScreen .xgplayer, .xgplayer-is-cssfullscreen');
       var best = null, bestScore = -Infinity, bestRatio = 0;
       for (var i = 0; i < players.length; i++) {
         var p = players[i];
@@ -606,15 +606,52 @@
     function placePanel(width, gap) {
       var vw = window.innerWidth || 0;
       if (vw <= 0) return 58;
-      var colLeft = vw - api.right - 34;
+      var colLeft = vw - api.right - 40;
       var colRight = vw - api.right;
-      if (colLeft - gap - width >= 12) return vw - (colLeft - gap);
-      if (colRight + gap + width <= vw - 12) return vw - (colRight + gap + width);
-      var fallback = vw - width - 12;
-      return fallback < 12 ? 12 : fallback;
+      var maxRight = Math.max(12, vw - width - 12);
+      if (colLeft - gap - width >= 12) return Math.min(maxRight, vw - (colLeft - gap));
+      if (colRight + gap + width <= vw - 12) return Math.max(12, vw - (colRight + gap + width));
+      return Math.max(12, Math.min(maxRight, 12));
     }
     function setVar(name, px) {
       if (document.documentElement) document.documentElement.style.setProperty(name, px.toFixed(1) + 'px');
+    }
+    function hasBlockingOverlay(vw, vh) {
+      if (document.fullscreenElement && !(document.fullscreenElement.closest && document.fullscreenElement.closest('.modalPlayer'))) {
+        return true;
+      }
+      if (typeof document.elementsFromPoint !== 'function') return false;
+      var probes = [
+        [Math.floor(vw * 0.5), Math.floor(vh * 0.5)],
+        [Math.floor(vw * 0.15), Math.floor(vh * 0.5)]
+      ];
+      for (var pi = 0; pi < probes.length; pi++) {
+        var stack;
+        try { stack = document.elementsFromPoint(probes[pi][0], probes[pi][1]); } catch (e) { continue; }
+        if (!stack || !stack.length) continue;
+        for (var si = 0; si < stack.length; si++) {
+          var node = stack[si];
+          if (!node || node === document.body || node === document.documentElement) break;
+          if (isOwnNode(node)) continue;
+          var cur = node;
+          for (var depth = 0; cur && cur !== document.body && cur !== document.documentElement && depth < 14; depth++, cur = cur.parentElement) {
+            if (cur.classList && (cur.classList.contains('modalPlayer') || cur.classList.contains('isCssFullScreen') || cur.classList.contains('xgplayer-is-cssfullscreen'))) return false;
+            if (cur.id === 'root' || cur.id === 'douyin-right-container' || cur.id === 'douyin-header') break;
+            var cs;
+            try { cs = getComputedStyle(cur); } catch (e) { continue; }
+            if (cs.position !== 'fixed' || cs.pointerEvents === 'none') continue;
+            var z = parseInt(cs.zIndex, 10);
+            if (!Number.isFinite(z) || z < 50) continue;
+            var r = cur.getBoundingClientRect();
+            if (r.width >= vw * 0.85 && r.height >= vh * 0.85) {
+              if (cur.querySelector && cur.querySelector('#douyin-right-container, .modalPlayer, .isCssFullScreen, .xgplayer-is-cssfullscreen')) return false;
+              return true;
+            }
+          }
+          break;
+        }
+      }
+      return false;
     }
     function findRightDrawerOffset(vw, vh) {
       var nodes = document.querySelectorAll('aside, [data-e2e="im-dialog"]');
@@ -631,7 +668,13 @@
       }
       return maxOffset;
     }
+    function isBrowseRoute() {
+      var p = '';
+      try { p = String(window.location && window.location.pathname || ''); } catch (e) {}
+      return /^\/(jingxuan|search|user)(\/|$)/.test(p);
+    }
     function hasActiveVideo(vw, vh) {
+      if (isBrowseRoute()) return false;
       var minArea = vw * vh * 0.16;
       var activeWrap = document.querySelector('[data-e2e="feed-active-video"]');
       if (activeWrap && styleVisible(activeWrap)) {
@@ -680,7 +723,8 @@
         '#dwd-dock-sep.is-hidden { display: none; }',
         'html.dwd-mode-browse #dwd-dock-video, html.dwd-mode-browse #dwd-dock-sep { display: none !important; }',
         'html.dwd-mode-browse #dwd-dock { bottom: 148px; }',
-        'html.dwd-placement-modal #dwd-dock, html.dwd-opening-modal #dwd-dock { display: none !important; }',
+        'html.dwd-placement-modal #dwd-dock, html.dwd-opening-modal #dwd-dock, html.dwd-overlay-active #dwd-dock { display: none !important; }',
+        'html.dwd-overlay-active .dwd-modal-bar-btn, html.dwd-overlay-active #dwd-ab-panel, html.dwd-overlay-active #dwd-vf-panel, html.dwd-overlay-active #dwd-settings-panel, html.dwd-overlay-active #dwd-dl-panel, html.dwd-overlay-active #dwd-dl-settings, html.dwd-overlay-active #dwd-fav-archive-host { display: none !important; }',
         '.dwd-dock-item {',
         '  position: relative; width: 32px; height: 32px; padding: 0; margin: 0; border: 0; border-radius: 9px;',
         '  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;',
@@ -776,7 +820,10 @@
       var placement = 'default';
       var hit = null;
       var drawerOffset = 0;
-      if (modalBar) {
+      var overlayBlocked = !modalBar && hasBlockingOverlay(vw, vh);
+      if (overlayBlocked) {
+        placement = 'overlay';
+      } else if (modalBar) {
         placement = 'modal';
       } else {
         hit = findNativeSwitchRect(vw, vh);
@@ -803,7 +850,7 @@
       }
       var hasNative = !!hit;
       var activeVideoPresent = placement === 'modal' || hasNative || hasActiveVideo(vw, vh);
-      var mode = placement === 'modal' ? 'modal' : (activeVideoPresent ? 'feed' : 'browse');
+      var mode = placement === 'overlay' ? 'overlay' : (placement === 'modal' ? 'modal' : (activeVideoPresent ? 'feed' : 'browse'));
       var prevPlacement = api.placement;
       var prevMode = api.mode;
       api.placement = placement;
@@ -811,7 +858,9 @@
       var root = document.documentElement;
       if (root) {
         var isModal = placement === 'modal';
+        var isOverlay = placement === 'overlay';
         root.classList.toggle('dwd-placement-modal', isModal);
+        root.classList.toggle('dwd-overlay-active', isOverlay);
         root.classList.toggle('dwd-mode-feed', mode === 'feed');
         root.classList.toggle('dwd-mode-browse', mode === 'browse');
         if (isModal) {
@@ -824,7 +873,7 @@
           root.classList.remove('dwd-modal-hover');
         }
         var emojiHost = document.getElementById('dq-emoji-manager-host');
-        if (emojiHost) emojiHost.classList.toggle('dwd-modal-hidden', isModal);
+        if (emojiHost) emojiHost.classList.toggle('dwd-modal-hidden', isModal || isOverlay);
         if (isModal && emojiHost) emojiHost.classList.remove('dwd-opening-hidden');
         if (isModal && modalBar) {
           setVar('--dwd-modal-fs-right', modalBar.fsRight);
@@ -935,6 +984,11 @@
       ensureFloatStyle();
       bindMutationTargets();
       sync(true, true);
+      if (window.MutationObserver && document.body && !window.__DWD_BODY_PORTAL_OBS__) {
+        // Watch only direct children of body so React portal lightboxes/dialogs trigger instant sync.
+        window.__DWD_BODY_PORTAL_OBS__ = new MutationObserver(scheduleSync);
+        window.__DWD_BODY_PORTAL_OBS__.observe(document.body, { childList: true });
+      }
       if (window.ResizeObserver && document.body) {
         if (!window.__DWD_FLOAT_RO__) {
           window.__DWD_FLOAT_RO__ = new ResizeObserver(function () {
@@ -2691,6 +2745,10 @@
     window.addEventListener('dwd-popup-open', function (ev) {
       var id = (ev && ev.detail && typeof ev.detail === 'object') ? ev.detail.id : (ev && ev.detail);
       if (id && id !== 'settings') closePanel();
+    });
+    window.addEventListener('dwd-float-placement', function (ev) {
+      var pl = ev && ev.detail && ev.detail.placement;
+      if (pl === 'modal' || pl === 'overlay') closePanel();
     });
   }
 

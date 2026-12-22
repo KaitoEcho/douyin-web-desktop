@@ -360,7 +360,8 @@
       if (panelOpen) closeDrawer();
     });
     window.addEventListener('dwd-float-placement', function (ev) {
-      if (ev && ev.detail && ev.detail.placement === 'modal' && panelOpen) closeDrawer();
+      var pl = ev && ev.detail && ev.detail.placement;
+      if ((pl === 'modal' || pl === 'overlay') && panelOpen) closeDrawer();
     });
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && panelOpen) closeDrawer();
