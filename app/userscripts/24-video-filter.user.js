@@ -155,22 +155,23 @@
     var s = document.createElement('style');
     s.id = 'dwd-vf-style';
     s.textContent = [
-      '#dwd-vf-panel{position:fixed;right:var(--dwd-panel-ab-right,58px);bottom:76px;width:276px;max-height:calc(100vh - 136px);overflow-y:auto;overscroll-behavior:contain;padding:14px;border-radius:14px;',
-      'background:rgba(22,24,35,.95);color:#f2f4fb;border:1px solid rgba(255,255,255,.12);box-shadow:0 18px 48px rgba(0,0,0,.58),inset 0 1px 0 rgba(255,255,255,.08);',
-      'z-index:2147483647;font:12px/1.45 "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif;display:none;backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);',
+      '#dwd-vf-panel, #dwd-vf-panel *{box-sizing:border-box;}',
+      '#dwd-vf-panel{position:fixed;right:var(--dwd-panel-ab-right,58px);bottom:76px;width:276px;max-width:calc(100vw - 84px);max-height:calc(100vh - 136px);overflow-y:auto;overscroll-behavior:contain;padding:16px;border-radius:14px;',
+      'background:var(--dwd-glass-panel,rgba(22,24,35,.95));color:#f3f4f7;border:1px solid var(--dwd-glass-border,rgba(255,255,255,.10));box-shadow:0 0 0 1px rgba(0,0,0,.28),0 16px 40px -8px rgba(0,0,0,.52);',
+      'z-index:2147483647;font:13px/1.45 "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif;display:none;backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);',
       'transition:right var(--dwd-float-duration,200ms) var(--dwd-float-ease,ease);}',
       '#dwd-vf-panel.is-open{display:block;}',
-      '.dwd-vf-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;font-weight:600;font-size:13px;}',
-      '.dwd-vf-reset{background:rgba(255,255,255,.08);color:#d7dbee;border:1px solid rgba(255,255,255,.12);border-radius:7px;padding:4px 9px;cursor:pointer;font-size:11px;transition:background-color .14s,border-color .14s;}',
-      '.dwd-vf-reset:hover{background:rgba(254,44,85,.22);border-color:rgba(254,44,85,.5);color:#fff;}',
-      '.dwd-vf-row{display:grid;grid-template-columns:54px 1fr 44px;align-items:center;gap:8px;margin-bottom:9px;}',
-      '.dwd-vf-row label{color:#c9cee0;}',
-      '.dwd-vf-row input[type=range]{width:100%;accent-color:#fe2c55;cursor:pointer;}',
-      '.dwd-vf-val{text-align:right;color:#9ea5bd;font-variant-numeric:tabular-nums;}',
-      '.dwd-vf-actions{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;}',
-      '.dwd-vf-chip{flex:1 1 auto;padding:6px 8px;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.06);color:#e6e9f5;cursor:pointer;font-size:11px;text-align:center;transition:background-color .14s,border-color .14s;}',
+      '.dwd-vf-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;font-weight:600;font-size:15px;color:#f8f9fc;}',
+      '.dwd-vf-reset{background:rgba(255,255,255,.08);color:#d7dbee;border:0;border-radius:8px;min-height:30px;padding:4px 10px;cursor:pointer;font-size:12px;font-weight:500;transition:background-color 140ms ease,color 140ms ease;}',
+      '.dwd-vf-reset:hover{background:rgba(254,44,85,.22);color:#fff;}',
+      '.dwd-vf-row{display:grid;grid-template-columns:56px 1fr 48px;align-items:center;gap:10px;margin-bottom:10px;}',
+      '.dwd-vf-row label{color:#c9cee0;font-size:13px;}',
+      '.dwd-vf-row input[type=range]{width:100%;accent-color:var(--dwd-accent,#fe2c55);cursor:pointer;}',
+      '.dwd-vf-val{text-align:right;color:#8b92a6;font-size:12px;font-variant-numeric:tabular-nums;}',
+      '.dwd-vf-actions{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap;}',
+      '.dwd-vf-chip{flex:1 1 auto;min-height:32px;padding:6px 10px;border-radius:8px;border:0;background:rgba(255,255,255,.06);color:#e6e9f5;cursor:pointer;font-size:12px;font-weight:500;text-align:center;transition:background-color 140ms ease,color 140ms ease;}',
       '.dwd-vf-chip:hover{background:rgba(255,255,255,.12);}',
-      '.dwd-vf-chip.is-on{background:rgba(254,44,85,.22);border-color:#fe2c55;color:#fff;}'
+      '.dwd-vf-chip.is-on{background:var(--dwd-accent-soft,rgba(254,44,85,.20));color:#ff8ca4;}'
     ].join('\n');
     (document.head || document.documentElement).appendChild(s);
   }

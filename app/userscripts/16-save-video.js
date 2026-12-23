@@ -295,13 +295,77 @@
     if (window.__DWD_DOCK__) window.__DWD_DOCK__.setPopupOpen('download', false);
   }
 
+  function ensureDlStyles() {
+    if (document.getElementById('dwd-dl-style')) return;
+    var s = document.createElement('style');
+    s.id = 'dwd-dl-style';
+    s.textContent = [
+      '#dwd-dl-panel, #dwd-dl-settings, #dwd-dl-panel *, #dwd-dl-settings * { box-sizing: border-box; }',
+      '#dwd-dl-panel, #dwd-dl-settings {',
+      '  position: fixed; bottom: 76px; max-height: calc(100vh - 136px); max-width: calc(100vw - 84px);',
+      '  overflow-y: auto; overscroll-behavior: contain; padding: 16px;',
+      '  background: var(--dwd-glass-panel, rgba(22,24,35,.95));',
+      '  backdrop-filter: blur(20px) saturate(160%); -webkit-backdrop-filter: blur(20px) saturate(160%);',
+      '  border: 1px solid var(--dwd-glass-border, rgba(255,255,255,.10)); border-radius: 14px;',
+      '  color: #f3f4f7; font: 13px/1.5 "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif;',
+      '  z-index: 2147483647; box-shadow: 0 0 0 1px rgba(0,0,0,.28), 0 16px 40px -8px rgba(0,0,0,.52);',
+      '  display: none; transition: right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease);',
+      '}',
+      '#dwd-dl-panel { right: var(--dwd-panel-dl-right, 58px); width: 268px; }',
+      '#dwd-dl-settings { right: calc(var(--dwd-panel-dl-right, 58px) + 278px); width: 260px; }',
+      '.dwd-dl-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }',
+      '.dwd-dl-title { font-size: 15px; font-weight: 600; color: #f8f9fc; line-height: 1.3; }',
+      '.dwd-dl-gear {',
+      '  appearance: none; border: 0; width: 32px; height: 32px; padding: 0; border-radius: 8px;',
+      '  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;',
+      '  background: transparent; color: #a9b0c2; transition: background-color 140ms ease, color 140ms ease;',
+      '}',
+      '.dwd-dl-gear:hover, .dwd-dl-gear:focus-visible { background: rgba(255,255,255,.09); color: #fff; outline: none; }',
+      '.dwd-dl-gear svg { width: 16px; height: 16px; display: block; }',
+      '.dwd-dl-row {',
+      '  display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 6px 8px;',
+      '  border-radius: 8px; cursor: pointer; transition: background-color 120ms ease;',
+      '}',
+      '.dwd-dl-row:hover { background: rgba(255,255,255,.06); }',
+      '.dwd-dl-row input[type="checkbox"] { accent-color: var(--dwd-accent, #fe2c55); width: 15px; height: 15px; margin: 0; flex: none; cursor: pointer; }',
+      '.dwd-dl-row-label { color: #eef0f6; font-size: 13px; font-weight: 500; }',
+      '.dwd-dl-row-hint { color: #8b92a6; font-size: 12px; margin-left: 6px; }',
+      '.dwd-dl-btn {',
+      '  appearance: none; border: 0; min-height: 34px; padding: 7px 10px; border-radius: 8px;',
+      '  cursor: pointer; font: 600 13px/1.2 inherit; transition: background-color 140ms ease, color 140ms ease;',
+      '  background: rgba(255,255,255,.09); color: #eef0f6;',
+      '}',
+      '.dwd-dl-btn:hover { background: rgba(255,255,255,.15); color: #fff; }',
+      '.dwd-dl-btn.is-primary { background: var(--dwd-accent, #fe2c55); color: #fff; }',
+      '.dwd-dl-btn.is-primary:hover { background: #ff4468; }',
+      '.dwd-dl-btn:disabled { background: rgba(255,255,255,.05); color: #7e8494; cursor: not-allowed; }',
+      '.dwd-dl-actions { display: flex; gap: 8px; margin-top: 8px; }',
+      '.dwd-dl-actions-top { margin-top: 14px; }',
+      '.dwd-dl-group { margin-top: 12px; padding: 10px; border-radius: 8px; background: rgba(255,255,255,.04); }',
+      '.dwd-dl-group-title { font-size: 12px; font-weight: 500; color: #a9b0c2; margin-bottom: 6px; }',
+      '.dwd-dl-input {',
+      '  width: 100%; min-height: 34px; padding: 6px 9px; border-radius: 8px;',
+      '  border: 1px solid rgba(255,255,255,.12); background: rgba(0,0,0,.22); color: #f3f4f7;',
+      '  font: 12px/1.4 inherit; outline: none; transition: border-color 140ms ease, box-shadow 140ms ease;',
+      '}',
+      '.dwd-dl-input:focus { border-color: var(--dwd-accent, #fe2c55); box-shadow: 0 0 0 2px rgba(254,44,85,.18); }',
+      '.dwd-dl-input.is-invalid { border-color: #ff6b81; box-shadow: 0 0 0 2px rgba(255,107,129,.2); }',
+      '.dwd-dl-field-err { margin-top: 5px; color: #ff8ca4; font-size: 12px; line-height: 1.4; display: none; }',
+      '.dwd-dl-field-err.is-show { display: block; }',
+      '.dwd-dl-note { font-size: 12px; color: #8b92a6; line-height: 1.45; margin-top: 6px; }',
+      '.dwd-dl-path { font-size: 12px; color: #d7dbee; word-break: break-all; line-height: 1.45; margin-bottom: 8px; }',
+      '.dwd-dl-hint { font-size: 12px; color: #8b92a6; margin-top: 8px; line-height: 1.45; }',
+      '@media (max-width: 640px) { #dwd-dl-settings { right: var(--dwd-panel-dl-right, 58px); bottom: 112px; } }'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(s);
+  }
+
   function mkBtn(text, primary, fn, parent, flex) {
     var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'dwd-dl-btn' + (primary ? ' is-primary' : '');
     b.textContent = text;
-    b.style.cssText = 'flex:' + (flex === undefined ? 1 : flex) + ';padding:7px 0;border:none;border-radius:8px;cursor:pointer;font:12px system-ui;' +
-      (primary ? 'background:#fe2c55;color:#fff' : 'background:rgba(255,255,255,.13);color:#e8e8ea');
-    b.addEventListener('mouseenter', function () { b.style.filter = 'brightness(1.18)'; });
-    b.addEventListener('mouseleave', function () { b.style.filter = 'none'; });
+    b.style.flex = String(flex === undefined ? 1 : flex);
     b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); fn(); });
     parent.appendChild(b);
     return b;
@@ -309,19 +373,16 @@
 
   function row(o, scope) {
     var r = document.createElement('label');
-    r.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px;border-radius:8px;cursor:pointer';
-    r.addEventListener('mouseenter', function () { r.style.background = 'rgba(255,255,255,.08)'; });
-    r.addEventListener('mouseleave', function () { r.style.background = 'transparent'; });
+    r.className = 'dwd-dl-row';
     var cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.setAttribute('data-k', o.k);
-    cb.style.cssText = 'accent-color:#fe2c55;width:15px;height:15px;cursor:pointer';
     var t = document.createElement('span');
     var lbl = document.createElement('span');
-    lbl.style.fontWeight = '500';
+    lbl.className = 'dwd-dl-row-label';
     lbl.textContent = o.label;
     var hnt = document.createElement('span');
-    hnt.style.cssText = 'opacity:.45;font-size:11px;margin-left:6px';
+    hnt.className = 'dwd-dl-row-hint';
     hnt.textContent = o.hint;
     t.appendChild(lbl);
     t.appendChild(hnt);
@@ -332,83 +393,99 @@
 
   function buildSettings() {
     if (settings) return settings;
+    ensureDlStyles();
     settings = document.createElement('div');
     settings.id = 'dwd-dl-settings';
-    settings.style.cssText = 'position:fixed;right:calc(var(--dwd-panel-dl-right, 58px) + 264px);bottom:76px;width:242px;max-height:calc(100vh - 136px);overflow-y:auto;overscroll-behavior:contain;padding:12px 14px;' +
-      'background:rgba(22,24,35,.95);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);border:1px solid rgba(255,255,255,.12);border-radius:14px;color:#f2f2f3;font:13px/1.5 "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif;' +
-      'z-index:2147483647;box-shadow:0 18px 48px rgba(0,0,0,.58),inset 0 1px 0 rgba(255,255,255,.08);display:none;transition:right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease)';
+    settings.setAttribute('role', 'dialog');
+    settings.setAttribute('aria-label', '默认下载选项');
     settings.addEventListener('click', function (e) { e.stopPropagation(); });
     settings.addEventListener('wheel', function (e) { e.stopPropagation(); }, { passive: true });
 
     var head = document.createElement('div');
-    head.textContent = '默认下载选项';
-    head.style.cssText = 'font-size:13px;font-weight:600;margin-bottom:6px;opacity:.92';
+    head.className = 'dwd-dl-head';
+    var headTitle = document.createElement('div');
+    headTitle.className = 'dwd-dl-title';
+    headTitle.textContent = '默认下载选项';
+    head.appendChild(headTitle);
     settings.appendChild(head);
 
     OPTS.forEach(function (o) { row(o, settings); });
 
     settingsHint = document.createElement('div');
-    settingsHint.style.cssText = 'font-size:11px;opacity:.45;margin-top:6px;line-height:1.4';
+    settingsHint.className = 'dwd-dl-hint';
     resetSettingsHint();
     settings.appendChild(settingsHint);
 
-    // 下载解析接口
+    // 下载解析接口（无边框微底色分组 + blur 就地校验）
     var parseWrap = document.createElement('div');
-    parseWrap.style.cssText = 'margin-top:10px;padding:8px;background:rgba(255,255,255,.05);border-radius:6px';
+    parseWrap.className = 'dwd-dl-group';
     var apiTitle = document.createElement('div');
-    apiTitle.style.cssText = 'font-size:11px;opacity:.55;margin-bottom:4px';
+    apiTitle.className = 'dwd-dl-group-title';
     apiTitle.textContent = '下载解析接口（留空使用默认）';
     parseWrap.appendChild(apiTitle);
     var apiInput = document.createElement('input');
     apiInput.type = 'text';
+    apiInput.className = 'dwd-dl-input';
     apiInput.setAttribute('data-parse-api', '1');
     apiInput.placeholder = DEFAULT_PARSE_API;
     apiInput.spellcheck = false;
-    apiInput.style.cssText = 'width:100%;box-sizing:border-box;padding:5px 6px;border:1px solid rgba(255,255,255,.14);border-radius:6px;background:rgba(0,0,0,.25);color:#f2f2f3;font:11px system-ui';
     parseWrap.appendChild(apiInput);
+    var apiErr = document.createElement('div');
+    apiErr.className = 'dwd-dl-field-err';
+    apiErr.textContent = '地址格式无效：请以 http:// 或 https:// 开头';
+    parseWrap.appendChild(apiErr);
+    var validateApi = function () {
+      var val = apiInput.value.trim();
+      var bad = !!(val && !/^https?:\/\//i.test(val));
+      apiInput.classList.toggle('is-invalid', bad);
+      apiErr.classList.toggle('is-show', bad);
+      return !bad;
+    };
+    apiInput.addEventListener('blur', validateApi);
+    apiInput.addEventListener('input', function () { if (apiInput.classList.contains('is-invalid')) validateApi(); });
     var apiNote = document.createElement('div');
-    apiNote.style.cssText = 'font-size:10px;opacity:.45;line-height:1.4;margin-top:4px';
+    apiNote.className = 'dwd-dl-note';
     apiNote.textContent = '仅支持 http(s) 地址；使用下载时会把作品链接发送给该接口。';
     parseWrap.appendChild(apiNote);
     settings.appendChild(parseWrap);
 
-    // 保存位置
-    var dirWrap = document.createElement("div");
-    dirWrap.style.cssText = "margin-top:10px;padding:8px;background:rgba(255,255,255,.05);border-radius:6px";
-    var dirTitle = document.createElement("div");
-    dirTitle.style.cssText = "font-size:11px;opacity:.55;margin-bottom:4px";
-    dirTitle.textContent = "保存位置";
-    var dirPath = document.createElement("div");
-    dirPath.style.cssText = "font-size:11px;word-break:break-all;line-height:1.4;opacity:.9;margin-bottom:6px";
-    dirPath.textContent = window.__DVD_SAVE_DIR || "(默认)";
+    // 保存位置（无边框微底色分组）
+    var dirWrap = document.createElement('div');
+    dirWrap.className = 'dwd-dl-group';
+    var dirTitle = document.createElement('div');
+    dirTitle.className = 'dwd-dl-group-title';
+    dirTitle.textContent = '保存位置';
+    var dirPath = document.createElement('div');
+    dirPath.className = 'dwd-dl-path';
+    dirPath.textContent = window.__DVD_SAVE_DIR || '(默认)';
     dirWrap.appendChild(dirTitle);
     dirWrap.appendChild(dirPath);
-    mkBtn("更改文件夹", false, function () {
-      if (typeof window.__dyPickDir !== "function") { toast("当前宿主不支持更改目录"); return; }
-      toast("请在弹出的窗口中选择文件夹");
+    mkBtn('更改文件夹', false, function () {
+      if (typeof window.__dyPickDir !== 'function') { toast('当前宿主不支持更改目录'); return; }
+      toast('请在弹出的窗口中选择文件夹');
       window.__dyPickDir().then(function (p) {
-        if (!p) { toast("已取消，未修改"); return; }
+        if (!p) { toast('已取消，未修改'); return; }
         return window.__dySetDir(p).then(function (r) {
           if (r && r.ok) {
             dirPath.textContent = r.dir;
             window.__DVD_SAVE_DIR = r.dir;
             if (window.__DY_PREFS && typeof window.__DY_PREFS === 'object') window.__DY_PREFS.saveDir = r.dir;
-            toast("已保存到 " + r.dir);
-          }
-          else { toast("无法使用该文件夹：" + ((r && r.err) || "未知错误")); }
+            toast('已保存到 ' + r.dir);
+          } else { toast('无法使用该文件夹：' + ((r && r.err) || '未知错误')); }
         });
-      }).catch(function (e) { toast("选择失败：" + e.message); });
+      }).catch(function (e) { toast('选择失败：' + e.message); });
     }, dirWrap);
     settings.appendChild(dirWrap);
 
     var r1 = document.createElement('div');
-    r1.style.cssText = 'display:flex;gap:6px;margin-top:8px';
+    r1.className = 'dwd-dl-actions dwd-dl-actions-top';
     mkBtn('保存默认选项', true, function () {
-      var next = collectSettings();
-      if (next.parseApi && !/^https?:\/\//i.test(next.parseApi)) {
-        toast('解析接口需以 http:// 或 https:// 开头');
+      if (!validateApi()) {
+        apiInput.focus();
+        toast('请先修正解析接口地址');
         return;
       }
+      var next = collectSettings();
       Promise.resolve().then(function () {
         return window.__dySetPrefs(JSON.stringify(next));
       }).then(function (ok) {
@@ -429,13 +506,13 @@
     settings.appendChild(r1);
 
     var r2 = document.createElement('div');
-    r2.style.cssText = 'display:flex;gap:6px;margin-top:6px';
+    r2.className = 'dwd-dl-actions';
     mkBtn('恢复默认', false, function () {
       applyChecked(settings, DEFAULTS);
       var apiEl = settings.querySelector('input[data-parse-api]');
-      if (apiEl) apiEl.value = '';
+      if (apiEl) { apiEl.value = ''; validateApi(); }
       settingsHint.textContent = '已填入默认值，点「保存默认选项」后生效';
-      settingsHint.style.color = '#fe2c55';
+      settingsHint.style.color = '#ff8ca4';
     }, r2);
     mkBtn('取消', false, function () { closeSettings(); }, r2);
     settings.appendChild(r2);
@@ -446,25 +523,25 @@
 
   function buildPanel() {
     if (panel) return panel;
+    ensureDlStyles();
     panel = document.createElement('div');
     panel.id = 'dwd-dl-panel';
-    panel.style.cssText = 'position:fixed;right:var(--dwd-panel-dl-right, 58px);bottom:76px;width:254px;max-height:calc(100vh - 136px);overflow-y:auto;overscroll-behavior:contain;padding:12px 14px;' +
-      'background:rgba(22,24,35,.95);backdrop-filter:blur(20px) saturate(160%);-webkit-backdrop-filter:blur(20px) saturate(160%);border:1px solid rgba(255,255,255,.12);border-radius:14px;color:#f2f2f3;font:13px/1.5 "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif;' +
-      'z-index:2147483647;box-shadow:0 18px 48px rgba(0,0,0,.58),inset 0 1px 0 rgba(255,255,255,.08);display:none;transition:right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease)';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', '选择下载内容');
     panel.addEventListener('click', function (e) { e.stopPropagation(); });
     panel.addEventListener('wheel', function (e) { e.stopPropagation(); }, { passive: true });
 
     var head = document.createElement('div');
-    head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-bottom:6px';
+    head.className = 'dwd-dl-head';
     var h = document.createElement('div');
+    h.className = 'dwd-dl-title';
     h.textContent = '选择下载内容';
-    h.style.cssText = 'font-size:13px;font-weight:600;opacity:.92';
-    var gear = document.createElement('div');
-    gear.textContent = '\u2699';
+    var gear = document.createElement('button');
+    gear.type = 'button';
+    gear.className = 'dwd-dl-gear';
     gear.title = '默认下载选项';
-    gear.style.cssText = 'cursor:pointer;font-size:15px;opacity:.55;line-height:1;padding:2px 4px;border-radius:6px';
-    gear.addEventListener('mouseenter', function () { gear.style.opacity = '1'; gear.style.background = 'rgba(255,255,255,.1)'; });
-    gear.addEventListener('mouseleave', function () { gear.style.opacity = '.55'; gear.style.background = 'transparent'; });
+    gear.setAttribute('aria-label', '默认下载选项');
+    gear.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M16.2 12.1a1.2 1.2 0 0 0 .24 1.32l.05.05a1.5 1.5 0 1 1-2.12 2.12l-.05-.05a1.2 1.2 0 0 0-1.32-.24 1.2 1.2 0 0 0-.72 1.1v.14a1.5 1.5 0 0 1-3 0v-.07a1.2 1.2 0 0 0-.78-1.1 1.2 1.2 0 0 0-1.32.24l-.05.05a1.5 1.5 0 1 1-2.12-2.12l.05-.05a1.2 1.2 0 0 0 .24-1.32 1.2 1.2 0 0 0-1.1-.72H3.8a1.5 1.5 0 0 1 0-3h.07a1.2 1.2 0 0 0 1.1-.78 1.2 1.2 0 0 0-.24-1.32l-.05-.05A1.5 1.5 0 1 1 6.8 4.46l.05.05a1.2 1.2 0 0 0 1.32.24h.06a1.2 1.2 0 0 0 .72-1.1V3.8a1.5 1.5 0 0 1 3 0v.07a1.2 1.2 0 0 0 .72 1.1 1.2 1.2 0 0 0 1.32-.24l.05-.05a1.5 1.5 0 1 1 2.12 2.12l-.05.05a1.2 1.2 0 0 0-.24 1.32v.06a1.2 1.2 0 0 0 1.1.72h.14a1.5 1.5 0 0 1 0 3h-.07a1.2 1.2 0 0 0-1.1.72Z"/></svg>';
     gear.addEventListener('click', function (e) {
       e.preventDefault(); e.stopPropagation();
       var s = buildSettings();
@@ -472,7 +549,12 @@
       resetSettingsHint();
       applyChecked(s, prefs);
       var apiEl = s.querySelector('input[data-parse-api]');
-      if (apiEl) apiEl.value = prefs.parseApi || '';
+      if (apiEl) {
+        apiEl.value = prefs.parseApi || '';
+        apiEl.classList.remove('is-invalid');
+        var errEl = s.querySelector('.dwd-dl-field-err');
+        if (errEl) errEl.classList.remove('is-show');
+      }
       s.style.display = 'block';
     });
     head.appendChild(h); head.appendChild(gear);
@@ -481,13 +563,13 @@
     OPTS.forEach(function (o) { row(o, panel); });
 
     var r1 = document.createElement('div');
-    r1.style.cssText = 'display:flex;gap:6px;margin-top:10px';
+    r1.className = 'dwd-dl-actions dwd-dl-actions-top';
     mkBtn('全选', false, function () { setAll(panel, true); }, r1);
     mkBtn('全不选', false, function () { setAll(panel, false); }, r1);
     panel.appendChild(r1);
 
     var r2 = document.createElement('div');
-    r2.style.cssText = 'display:flex;gap:6px;margin-top:6px';
+    r2.className = 'dwd-dl-actions';
     mkBtn('取消', false, function () { close(); }, r2);
     mkBtn('开始下载', true, function () {
       if (!snap) { close(); return; }
