@@ -13,7 +13,6 @@
   window.__DWD_IM_BATCH_REACT_LOADED__ = true;
 
   var STYLE_ID = 'dwd-im-react-style';
-  var PILL_ID = 'dwd-im-react-pill';
   var PANEL_ID = 'dwd-im-react-panel';
   var PROG_ID = 'dwd-im-react-progress';
   var DEFAULT_DELAY_MS = 100;
@@ -44,7 +43,6 @@
   };
   var cachedMyUserId = '';
 
-  var pillEl = null;
   var panelEl = null;
   var progEl = null;
   var scanTimer = 0;
@@ -246,7 +244,7 @@
   }
 
   function isOwn(node) {
-    return !!(node && node.closest && node.closest('#' + PILL_ID + ', #' + PANEL_ID + ', #' + PROG_ID));
+    return !!(node && node.closest && node.closest('#' + PANEL_ID + ', #' + PROG_ID));
   }
 
   function styleVisible(el) {
@@ -488,18 +486,7 @@
     var s = document.createElement('style');
     s.id = STYLE_ID;
     s.textContent = [
-      '#' + PILL_ID + ', #' + PANEL_ID + ', #' + PROG_ID + ', #' + PANEL_ID + ' * { box-sizing: border-box; font-family: "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif; }',
-      '#' + PILL_ID + ' {',
-      '  position: fixed; z-index: 2147483646; display: none; align-items: center; gap: 6px;',
-      '  height: 30px; padding: 0 11px; border: 1px solid var(--dwd-glass-border, rgba(255,255,255,.12));',
-      '  border-radius: 999px; background: var(--dwd-glass-panel, rgba(22,24,35,.95)); color: #f3f4f7;',
-      '  font-size: 12px; font-weight: 600; cursor: pointer;',
-      '  box-shadow: 0 0 0 1px rgba(0,0,0,.28), 0 8px 20px -4px rgba(0,0,0,.5);',
-      '  backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%);',
-      '  transition: background-color 140ms ease, color 140ms ease;',
-      '}',
-      '#' + PILL_ID + '.is-show { display: inline-flex; }',
-      '#' + PILL_ID + ':hover { background: var(--dwd-accent, #fe2c55); color: #fff; border-color: transparent; }',
+      '#' + PANEL_ID + ', #' + PROG_ID + ', #' + PANEL_ID + ' * { box-sizing: border-box; font-family: "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif; }',
       '#' + PANEL_ID + ' {',
       '  position: fixed; right: 20px; bottom: 82px; width: 328px; max-width: calc(100vw - 32px);',
       '  max-height: calc(100vh - 120px); display: none; flex-direction: column; overflow: hidden;',
@@ -620,30 +607,18 @@
     openPanel();
   }
 
-  function ensurePill() {
-    if (pillEl && pillEl.isConnected) return pillEl;
-    ensureStyles();
-    pillEl = document.createElement('button');
-    pillEl.type = 'button';
-    pillEl.id = PILL_ID;
-    pillEl.textContent = '批量多选';
-    pillEl.title = '打开多选表情面板，一次为该消息添加多个表情';
-    document.body.appendChild(pillEl);
-    return pillEl;
-  }
+  var SMILE_SVG = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M7.2 12c.7 1.1 1.7 1.6 2.8 1.6s2.1-.5 2.8-1.6"/><path d="M7.5 8.2h.01M12.5 8.2h.01"/></svg>';
 
-  function positionPill(rect) {
-    var p = ensurePill();
-    var vw = window.innerWidth || 0;
-    var left = Math.max(8, Math.min(vw - 92, Math.round(rect.right - 84)));
-    var top = Math.max(8, Math.round(rect.top - 36));
-    p.style.left = left + 'px';
-    p.style.top = top + 'px';
-    p.classList.add('is-show');
-  }
-
-  function hidePill() {
-    if (pillEl) pillEl.classList.remove('is-show');
+  function mountMenuButton(popEl) {
+    if (!popEl || !window.__DWD_IM_MENU_EXT__) return;
+    window.__DWD_IM_MENU_EXT__.registerItem(popEl, {
+      id: 'batch-react',
+      order: 10,
+      iconHtml: SMILE_SVG,
+      label: '批量表情',
+      title: '打开多选表情面板，一次为该消息添加多个表情',
+      onClick: handlePillTrigger
+    });
   }
 
   function ensureProgress() {
@@ -910,7 +885,6 @@
     renderPanelGrid();
     panelEl.classList.add('is-open');
     state.panelOpen = true;
-    hidePill();
   }
 
   function dispatchContextMenu(el, pt) {
@@ -962,7 +936,6 @@
 
     saveDelay((panelEl && panelEl.querySelector('#dwd-ir-delay') && panelEl.querySelector('#dwd-ir-delay').value) || state.delayMs);
     closePanel();
-    hidePill();
 
     state.running = true;
     state.cancelRequested = false;
@@ -1053,9 +1026,7 @@
       if (found) {
         state.pickerEl = found.el;
         state.items = found.items;
-        positionPill(found.rect);
-      } else {
-        hidePill();
+        mountMenuButton(found.popEl);
       }
     }, 90);
   }
@@ -1075,13 +1046,13 @@
 
     // Intercept pointer/mouse/click on window capture phase so Douyin's document listener cannot close the menu first.
     window.addEventListener('pointerdown', function (ev) {
-      if (ev.target && ev.target.closest && ev.target.closest('#' + PILL_ID)) {
+      if (ev.target && ev.target.closest && ev.target.closest('[data-dwd-ext-id="batch-react"]')) {
         ev.stopPropagation();
         ev.stopImmediatePropagation();
       }
     }, true);
     window.addEventListener('mousedown', function (ev) {
-      if (ev.target && ev.target.closest && ev.target.closest('#' + PILL_ID)) {
+      if (ev.target && ev.target.closest && ev.target.closest('[data-dwd-ext-id="batch-react"]')) {
         ev.stopPropagation();
         ev.stopImmediatePropagation();
       }
@@ -1092,11 +1063,11 @@
       saveSelectedKeys(state.selectedKeys);
     }, true);
     window.addEventListener('click', function (ev) {
-      if (ev.target && ev.target.closest && ev.target.closest('#' + PILL_ID)) {
+      if (ev.target && ev.target.closest && ev.target.closest('[data-dwd-ext-id="batch-react"]')) {
         handlePillTrigger(ev);
         return;
       }
-      if (isOwn(ev.target)) return;
+      if (isOwn(ev.target) || (ev.target && ev.target.closest && ev.target.closest('#dwd-im-menu-ext'))) return;
       if (state.panelOpen) closePanel();
       scheduleScan();
     }, true);
@@ -1105,7 +1076,6 @@
       if (ev.key === 'Escape') {
         if (state.running) state.cancelRequested = true;
         if (state.panelOpen) closePanel();
-        hidePill();
       }
     }, true);
 
@@ -1115,12 +1085,12 @@
       });
       obs.observe(document.body, { childList: true });
     }
-    // Lightweight heartbeat handles IM drawer close/reopen inside #root subtree without heavy subtree observation.
     setInterval(function () {
       if (document.hidden || state.running) return;
-      var hasDrawer = !!document.querySelector('aside, [data-e2e="im-dialog"]');
-      if (!hasDrawer) {
-        if (pillEl && pillEl.classList.contains('is-show')) hidePill();
+      var inChat = false;
+      try { inChat = /^\/chat(\/|$)/.test(String(window.location && window.location.pathname || '')); } catch (e) {}
+      var hasIm = inChat || !!document.querySelector('aside, [data-e2e="im-dialog"], .messageMessageListwrapper');
+      if (!hasIm) {
         if (state.pickerEl && !state.pickerEl.isConnected) state.pickerEl = null;
         if (state.targetEl && !state.targetEl.isConnected) state.targetEl = null;
         return;
@@ -1140,7 +1110,25 @@
     normalizeReactionName: normalizeReactionName,
     isEmojiText: isEmojiText,
     openPanel: openPanel,
-    closePanel: closePanel
+    closePanel: closePanel,
+    getConfig: function () { return { delayMs: state.delayMs, remember: !!state.remember }; },
+    setConfig: function (patch) {
+      if (!patch || typeof patch !== 'object') return;
+      if (patch.delayMs !== undefined) {
+        saveDelay(patch.delayMs);
+        if (panelEl) {
+          var inp = panelEl.querySelector('#dwd-ir-delay');
+          if (inp) inp.value = String(state.delayMs);
+        }
+      }
+      if (patch.remember !== undefined) {
+        saveRemember(!!patch.remember);
+        if (panelEl) {
+          var cb = panelEl.querySelector('#dwd-ir-remember');
+          if (cb) cb.checked = !!state.remember;
+        }
+      }
+    }
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });

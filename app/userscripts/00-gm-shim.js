@@ -139,7 +139,9 @@
     { f: '10-frequenk-enhancer.user.js', label: '网页体验增强' },
     { f: '17-glass-nav.js', label: '隐藏左侧入口' },
     { f: '21-emoji-manager.js', label: '表情包管理' },
-    { f: '25-favorites-archive.user.js', label: '喜欢/收藏本地归档（只读）' }
+    { f: '25-favorites-archive.user.js', label: '喜欢/收藏本地归档（只读）' },
+    { f: '26-im-batch-react.user.js', label: '私信批量表情回应' },
+    { f: '27-im-chat-export.user.js', label: '私信聊天记录导出' }
   ];
 
   // Passive in-page Douyin /aweme/v1/web/ JSON capture (bounded LRU, zero active requests).
@@ -444,7 +446,7 @@
     }
     function isOwnNode(node) {
       if (!node || !node.closest) return false;
-      if (node.closest('#dwd-dock, #dwd-modal-fs-btn, #dwd-modal-dl-btn, #dwd-ab-btn, #dwd-pip-btn, #dwd-fullscreen-btn, #dwd-settings-panel, #dwd-ab-panel, #dwd-vf-panel, #dwd-dl-panel, #dq-emoji-manager-host, #dwd-fav-archive-host, #dwd-im-react-pill, #dwd-im-react-panel, #dwd-im-react-progress')) return true;
+      if (node.closest('#dwd-dock, #dwd-modal-fs-btn, #dwd-modal-dl-btn, #dwd-ab-btn, #dwd-pip-btn, #dwd-fullscreen-btn, #dwd-settings-panel, #dwd-ab-panel, #dwd-vf-panel, #dwd-dl-panel, #dq-emoji-manager-host, #dwd-fav-archive-host, #dwd-im-react-panel, #dwd-im-react-progress, #dwd-imexp-panel, #dwd-im-menu-ext')) return true;
       if (node.closest('[title="保存当前作品（可选择内容）"], [title="功能开关"]')) return true;
       return false;
     }
@@ -722,7 +724,21 @@
         'html.dwd-placement-modal .dwd-modal-bar-btn.is-inline { display: inline-flex; }',
         'html.dwd-placement-modal.dwd-modal-btn-raised .dwd-modal-bar-btn.is-inline { width: 28px; height: 28px; flex: 0 0 28px; margin-right: 2px; }',
         'html.dwd-placement-modal #dwd-ab-panel, html.dwd-placement-modal #dwd-vf-panel, html.dwd-placement-modal #dwd-settings-panel, html.dwd-placement-modal #dwd-fav-archive-host { display: none !important; }',
-        'html.dwd-opening-modal .dwd-modal-bar-btn, html.dwd-opening-modal #dwd-ab-panel, html.dwd-opening-modal #dwd-vf-panel, html.dwd-opening-modal #dwd-settings-panel, html.dwd-opening-modal #dwd-fav-archive-host { display: none !important; }'
+        'html.dwd-opening-modal .dwd-modal-bar-btn, html.dwd-opening-modal #dwd-ab-panel, html.dwd-opening-modal #dwd-vf-panel, html.dwd-opening-modal #dwd-settings-panel, html.dwd-opening-modal #dwd-fav-archive-host { display: none !important; }',
+        '.dwd-im-ext-bar {',
+        '  display: flex; align-items: center; gap: 2px; padding: 6px 8px; margin-top: 2px;',
+        '  border-top: 1px solid rgba(255, 255, 255, 0.08); background: transparent;',
+        '}',
+        '.dwd-im-ext-btn {',
+        '  appearance: none; border: 0; flex: 1 1 auto; height: 28px; padding: 0 8px; border-radius: 7px;',
+        '  display: inline-flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer;',
+        '  background: transparent; color: rgba(255, 255, 255, 0.84); white-space: nowrap;',
+        '  font: 500 12px/1 "Segoe UI Variable", "Microsoft YaHei UI", system-ui, sans-serif;',
+        '  transition: background-color 140ms ease, color 140ms ease;',
+        '}',
+        '.dwd-im-ext-btn:hover { background: rgba(255, 255, 255, 0.10); color: #ffffff; }',
+        '.dwd-im-ext-btn.is-active { background: var(--dwd-accent-soft, rgba(254, 44, 85, 0.22)); color: #ff5c7c; }',
+        '.dwd-im-ext-btn svg { width: 13px; height: 13px; display: block; flex: none; pointer-events: none; }'
       ].join('\n');
       (document.head || document.documentElement).appendChild(style);
     }
@@ -1215,6 +1231,72 @@
       },
       getEl: function () { return ensureDock(); }
     };
+
+    // Shared inline extension bar mounted inside Douyin's native IM context menu card (.MessageOperatePopBodycontainer).
+    if (!window.__DWD_IM_MENU_EXT__) {
+      window.__DWD_IM_MENU_EXT__ = {
+        ensureBar: function (popEl) {
+          if (!popEl || !popEl.querySelector) return null;
+          var host = popEl.querySelector('.MessageOperatePopBodycontainer') || popEl;
+          var bar = host.querySelector('#dwd-im-menu-ext');
+          if (!bar) {
+            bar = document.createElement('div');
+            bar.id = 'dwd-im-menu-ext';
+            bar.className = 'dwd-im-ext-bar';
+            ['pointerdown', 'mousedown'].forEach(function (evName) {
+              bar.addEventListener(evName, function (ev) {
+                ev.stopPropagation();
+              }, false);
+            });
+            host.appendChild(bar);
+          }
+          return bar;
+        },
+        registerItem: function (popEl, spec) {
+          if (!spec || !spec.id) return null;
+          var bar = this.ensureBar(popEl);
+          if (!bar) return null;
+          var btn = bar.querySelector('[data-dwd-ext-id="' + spec.id + '"]');
+          var order = Number(spec.order || 50);
+          if (!btn) {
+            btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'dwd-im-ext-btn';
+            btn.setAttribute('data-dwd-ext-id', spec.id);
+            btn.dataset.dwdOrder = String(order);
+            var inserted = false;
+            var children = bar.children;
+            for (var i = 0; i < children.length; i++) {
+              if (order < Number(children[i].dataset.dwdOrder || 0)) {
+                bar.insertBefore(btn, children[i]);
+                inserted = true;
+                break;
+              }
+            }
+            if (!inserted) bar.appendChild(btn);
+          }
+          btn.title = spec.title || spec.label || '';
+          btn.classList.toggle('is-active', !!spec.active);
+          var icon = spec.iconHtml || '';
+          var html = icon + '<span>' + String(spec.label || '') + '</span>';
+          if (btn.getAttribute('data-dwd-html') !== html) {
+            btn.innerHTML = html;
+            btn.setAttribute('data-dwd-html', html);
+          }
+          btn._dwdExtClick = spec.onClick || null;
+          if (!btn._dwdExtBound) {
+            btn._dwdExtBound = true;
+            btn.addEventListener('click', function (ev) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              ev.stopImmediatePropagation();
+              if (typeof btn._dwdExtClick === 'function') btn._dwdExtClick(ev);
+            });
+          }
+          return btn;
+        }
+      };
+    }
   })();
 
   function closePanel() {
@@ -2458,6 +2540,84 @@
         vfMsg.classList.add('is-show');
       });
     });
+
+    /* ---- 私信工具（批量表情回应 / 聊天记录导出）常用设置子页 ---- */
+    function openImToolsSubpage() {
+      var brApi = window.__DWD_IM_BATCH_REACT__;
+      var expApi = window.__DWD_IM_EXPORT__;
+      var brCfg = (brApi && typeof brApi.getConfig === 'function') ? brApi.getConfig() : null;
+      var expCfg = (expApi && typeof expApi.getConfig === 'function') ? expApi.getConfig() : null;
+      openSubpage('私信工具', function (ctx) {
+        ctx.content.appendChild(mk('div', 'dwd-set-lead', '调整私信批量表情回应与聊天记录导出的默认参数，保存后即时生效。'));
+        var delayInput = null, remOpt = null, fmtSelect = null, throttleInput = null;
+        if (brCfg) {
+          var gBr = addSubGroup(ctx.content, '私信批量表情回应');
+          var delayField = mk('div', 'dwd-set-field');
+          delayField.appendChild(mk('div', 'dwd-set-label', '表情点击间隔（ms）'));
+          delayInput = makeSubInput('number', '', brCfg.delayMs, '100');
+          delayInput.min = '40'; delayInput.max = '800'; delayInput.step = '10';
+          delayField.appendChild(delayInput);
+          delayField.appendChild(mk('div', 'dwd-set-help', '范围 40–800 ms，过快可能漏点，默认 100 ms。'));
+          gBr.appendChild(delayField);
+          remOpt = addOption(gBr, '记住上次勾选的表情顺序', !!brCfg.remember, false);
+        }
+        if (expCfg) {
+          var gExp = addSubGroup(ctx.content, '私信聊天记录导出');
+          var fmtField = mk('div', 'dwd-set-field');
+          fmtField.appendChild(mk('div', 'dwd-set-label', '默认导出格式'));
+          fmtSelect = document.createElement('select');
+          fmtSelect.className = 'dwd-set-input';
+          [['md', 'Markdown（按日分组）'], ['txt', 'TXT（简洁可读）'], ['json', 'JSON（完整结构）'], ['html', 'HTML（对话气泡）']].forEach(function (pair) {
+            var opt = document.createElement('option');
+            opt.value = pair[0]; opt.textContent = pair[1];
+            if (pair[0] === expCfg.format) opt.selected = true;
+            fmtSelect.appendChild(opt);
+          });
+          fmtField.appendChild(fmtSelect);
+          gExp.appendChild(fmtField);
+          var thField = mk('div', 'dwd-set-field');
+          thField.appendChild(mk('div', 'dwd-set-label', '翻页节流间隔（ms）'));
+          throttleInput = makeSubInput('number', '', expCfg.scrollThrottleMs, '80');
+          throttleInput.min = '40'; throttleInput.max = '300'; throttleInput.step = '10';
+          thField.appendChild(throttleInput);
+          thField.appendChild(mk('div', 'dwd-set-help', '范围 40–300 ms，默认 80 ms；弱网可适当调大。'));
+          gExp.appendChild(thField);
+        }
+        if (!brCfg && !expCfg) {
+          ctx.content.appendChild(mk('div', 'dwd-set-empty', '请先在「常规 → 启动脚本」中启用对应私信脚本并重启。'));
+        }
+        ctx.actions.appendChild(makeSubButton('取消', 'dwd-set-btn-secondary', ctx.close));
+        ctx.actions.appendChild(makeSubButton('保存', 'dwd-set-btn-primary', function () {
+          if (brCfg && delayInput) {
+            var d = parseInt(delayInput.value, 10);
+            if (!(d >= 40 && d <= 800)) { ctx.setMsg('表情点击间隔请输入 40–800 之间的整数。', 'error'); return; }
+            brApi.setConfig({ delayMs: d, remember: !!(remOpt && remOpt.input.checked) });
+          }
+          if (expCfg && throttleInput) {
+            var th = parseInt(throttleInput.value, 10);
+            if (!(th >= 40 && th <= 300)) { ctx.setMsg('翻页节流间隔请输入 40–300 之间的整数。', 'error'); return; }
+            expApi.setConfig({ format: fmtSelect ? fmtSelect.value : expCfg.format, scrollThrottleMs: th });
+          }
+          ctx.close();
+        }));
+      });
+    }
+    var imReady = !!(
+      (window.__DWD_IM_BATCH_REACT__ && typeof window.__DWD_IM_BATCH_REACT__.getConfig === 'function') ||
+      (window.__DWD_IM_EXPORT__ && typeof window.__DWD_IM_EXPORT__.getConfig === 'function')
+    );
+    var imRow = mk('div', 'dwd-set-enh-row' + (imReady ? '' : ' is-disabled'));
+    if (!imReady) imRow.setAttribute('aria-disabled', 'true');
+    var imLabel = document.createElement('label');
+    imLabel.appendChild(mk('span', '', '私信工具（表情回应 / 记录导出）'));
+    imRow.appendChild(imLabel);
+    var imCfgBtn = button('设置…', 'dwd-set-config', function () { if (imReady) openImToolsSubpage(); });
+    imCfgBtn.disabled = !imReady;
+    if (!imReady) imCfgBtn.tabIndex = -1;
+    imCfgBtn.title = imReady ? '私信批量表情与记录导出参数设置' : '请在「常规 → 启动脚本」启用对应私信脚本并重启';
+    imRow.appendChild(imCfgBtn);
+    enhance.appendChild(imRow);
+
     ENH_ROWS.forEach(function (o) { addEnhRow(o.k, o.label, o.dialog, o.dialogLabel); });
     addEnhRow('autoCleanScreen', '自动清屏（等同按 J）', null, null);
     var tools = mk('div', 'dwd-set-tools');
