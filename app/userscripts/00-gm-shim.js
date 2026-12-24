@@ -336,34 +336,46 @@
       }
       return best;
     }
-    function isNativeModalControlsVisible(playerEl, gridEl) {
-      try {
-        var xg = (playerEl && (playerEl.classList.contains('xgplayer') ? playerEl : playerEl.querySelector('.xgplayer'))) || playerEl;
-        var ctrl = (gridEl && gridEl.closest && gridEl.closest('.xgplayer-controls')) || (playerEl && playerEl.querySelector('.xgplayer-controls'));
-        if (xg && xg.classList && xg.classList.contains('xgplayer-inactive')) return false;
-        if (ctrl) {
-          var cs = getComputedStyle(ctrl);
-          if (cs.display === 'none' || cs.visibility === 'hidden' || cs.pointerEvents === 'none') return false;
-          if (parseFloat(cs.opacity) <= 0.12) return false;
-          return true;
-        }
-        return true;
-      } catch (e) {
-        return true;
-      }
-    }
     function syncModalVisibility() {
       var root = document.documentElement;
-      if (!root || api.placement !== 'modal') return;
-      if (root.classList.contains('dwd-modal-hover')) {
-        root.classList.add('dwd-modal-ui-active');
+      if (!root) return;
+      root.classList.toggle('dwd-modal-ui-active', api.placement === 'modal');
+    }
+    function mountModalButtonsInline(grid) {
+      var fsEl = document.getElementById('dwd-modal-fs-btn');
+      var dlEl = document.getElementById('dwd-modal-dl-btn');
+      if (!fsEl && !dlEl) return;
+      if (!grid || !grid.insertBefore) {
+        if (fsEl && fsEl.parentElement && fsEl.parentElement !== document.documentElement) {
+          fsEl.classList.remove('is-inline');
+          document.documentElement.appendChild(fsEl);
+        }
+        if (dlEl && dlEl.parentElement && dlEl.parentElement !== document.documentElement) {
+          dlEl.classList.remove('is-inline');
+          document.documentElement.appendChild(dlEl);
+        }
         return;
       }
-      var playerEl = lastModalBar && lastModalBar.player && lastModalBar.player.isConnected ? lastModalBar.player : null;
-      var gridEl = lastModalBar && lastModalBar.grid && lastModalBar.grid.isConnected ? lastModalBar.grid : null;
-      if (!playerEl) return;
-      var visible = isNativeModalControlsVisible(playerEl, gridEl);
-      root.classList.toggle('dwd-modal-ui-active', visible);
+      // .xg-right-grid uses flex-direction: row-reverse.
+      // Inserting fsBtn then dlBtn right AFTER 清屏 (.xgplayer-immersive-switch-setting) places them visually
+      // immediately to the LEFT of 清屏 in order: [下载] [切换全屏] [清屏].
+      var anchor = grid.querySelector('.xgplayer-immersive-switch-setting');
+      if (fsEl) {
+        fsEl.classList.add('is-inline');
+        var wantFsNext = anchor ? anchor.nextSibling : null;
+        if (fsEl.parentElement !== grid || (anchor && fsEl.previousSibling !== anchor)) {
+          if (anchor) grid.insertBefore(fsEl, wantFsNext);
+          else grid.appendChild(fsEl);
+        }
+      }
+      if (dlEl) {
+        dlEl.classList.add('is-inline');
+        if (dlEl.parentElement !== grid || (fsEl && dlEl.previousSibling !== fsEl)) {
+          if (fsEl && fsEl.parentElement === grid) grid.insertBefore(dlEl, fsEl.nextSibling);
+          else if (anchor) grid.insertBefore(dlEl, anchor.nextSibling);
+          else grid.appendChild(dlEl);
+        }
+      }
     }
     function findModalBar(vw, vh) {
       var players = document.querySelectorAll('.modalPlayer, .isCssFullScreen [data-e2e="feed-active-video"], .isCssFullScreen .xgplayer, .xgplayer-is-cssfullscreen');
@@ -379,70 +391,41 @@
         if (score > bestScore) { bestScore = score; best = p; bestRatio = ratio; }
       }
       if (!best) {
-        if (players.length > 0 && lastModalBar) return lastModalBar;
+        if (players.length > 0 && lastModalBar && lastModalBar.grid && lastModalBar.grid.isConnected) return lastModalBar;
         lastModalBar = null;
         return null;
       }
       var settledRect = best.getBoundingClientRect();
-      // Keep last stable coordinates while a modal video slide is animating vertically.
-      if (lastModalBar && (Math.abs(settledRect.top) > 8 || bestRatio < 0.92)) {
-        lastModalBar.player = best;
-        return lastModalBar;
-      }
       var grid = best.querySelector('.xg-right-grid');
       if (!grid) {
-        if (lastModalBar) return lastModalBar;
+        if (lastModalBar && lastModalBar.grid && lastModalBar.grid.isConnected) return lastModalBar;
         return null;
       }
       var rect = grid.getBoundingClientRect();
       if (rect.width < 100 || rect.height < 22 || rect.height > 68 || rect.left < vw * 0.2 || Math.abs(rect.bottom - settledRect.bottom) > 32) {
-        if (lastModalBar) return lastModalBar;
+        if (lastModalBar && lastModalBar.grid && lastModalBar.grid.isConnected) return lastModalBar;
         return null;
       }
+      // Detect genuine horizontal squeeze only (fallback flag for extreme narrow viewports).
       var leftGrid = best.querySelector('.xg-left-grid');
       var contentRight = leftGrid ? leftGrid.getBoundingClientRect().left : 0;
-      var hasLeftContent = false;
       if (leftGrid) {
         var rowTop = rect.top - 16;
         var rowBottom = rect.bottom + 16;
-        var candidates = [];
         var dm = leftGrid.querySelector('.danmakuContainer');
-        if (dm) candidates.push(dm);
-        for (var ci = 0; ci < leftGrid.children.length; ci++) {
-          candidates.push(leftGrid.children[ci]);
-        }
+        var candidates = dm ? [dm] : [];
+        for (var ci = 0; ci < leftGrid.children.length; ci++) candidates.push(leftGrid.children[ci]);
         for (var n = 0; n < candidates.length; n++) {
           var el = candidates[n];
           if (!styleVisible(el)) continue;
           var er = el.getBoundingClientRect();
           if (er.width > 4 && er.height > 4 && er.top >= rowTop && er.bottom <= rowBottom && er.right < rect.left + 1) {
-            hasLeftContent = true;
             if (er.right > contentRight) contentRight = er.right;
           }
         }
       }
-      if (!hasLeftContent && lastModalBar) {
-        lastModalBar.player = best;
-        lastModalBar.grid = grid;
-        return lastModalBar;
-      }
-      // Align vertically to the exact center of the native .xg-right-grid icon row.
-      var top = Math.max(8, Math.round(rect.top + (rect.height - 32) / 2));
-      var gapStart = Math.max(8, contentRight + 10);
-      var gapEnd = rect.left - 14;
-      var gap = gapEnd - gapStart;
-      var total = 68;
-      var start;
-      var raised = false;
-      if (gap >= total + 4) {
-        start = gapEnd - total;
-      } else {
-        start = Math.max(8, rect.left - total - 12);
-        top = Math.max(8, Math.round(rect.top - 40));
-        raised = true;
-      }
-      var dlLeft = start;
-      var fsLeft = start + 36;
+      var gap = (rect.left - 14) - Math.max(8, contentRight + 10);
+      var raised = gap < 72;
       var edge = Math.min(vw, settledRect.right);
       var actionLeft = Infinity;
       var actionEls = best.querySelectorAll('[data-e2e="video-player-digg"], [data-e2e="feed-comment-icon"], [data-e2e="video-player-collect"], [data-e2e="video-player-share"], [data-e2e="video-avatar"]');
@@ -452,9 +435,6 @@
       }
       if (!isFinite(actionLeft)) actionLeft = Math.max(8, edge - 77);
       lastModalBar = {
-        fsRight: vw - (fsLeft + 32),
-        dlRight: vw - (dlLeft + 32),
-        top: top,
         raised: raised,
         grid: grid,
         player: best,
@@ -729,25 +709,18 @@
         '  opacity: 1; transform: translateY(-50%) translateX(0); transition-delay: 180ms;',
         '}',
         '.dwd-modal-bar-btn {',
-        '  position: fixed; display: none; align-items: center; justify-content: center;',
-        '  top: var(--dwd-modal-btn-top, calc(100vh - 38px)); width: 32px; height: 32px; padding: 0; margin: 0; border: 0;',
-        '  border-radius: 8px; background: transparent; color: rgba(255, 255, 255, 0.9); cursor: pointer; z-index: 2147483646;',
-        '  opacity: 0; pointer-events: none;',
-        '  transition: opacity 0.5s, visibility 0.5s, background-color .16s, color .16s, transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);',
+        '  display: none; align-items: center; justify-content: center; flex: 0 0 32px;',
+        '  width: 32px; height: 32px; padding: 0; margin: 0 4px 0 0; border: 0;',
+        '  border-radius: 6px; background: transparent; color: rgba(255, 255, 255, 0.9);',
+        '  cursor: pointer; outline: none; vertical-align: middle; user-select: none;',
+        '  transition: background-color 140ms ease, color 140ms ease, transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);',
         '}',
         '.dwd-modal-bar-btn:active { transform: scale(0.91); }',
-        'html.dwd-modal-btn-raised .dwd-modal-bar-btn {',
-        '  background: rgba(22, 24, 35, 0.68); border: 1px solid rgba(255, 255, 255, 0.14);',
-        '  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);',
-        '}',
-        'html.dwd-modal-btn-raised .dwd-modal-bar-btn:hover { background: rgba(34, 37, 52, 0.86); }',
+        '.dwd-modal-bar-btn:hover { background: rgba(255, 255, 255, .14); color: #fff; }',
+        '.dwd-modal-bar-btn:focus-visible { box-shadow: inset 0 0 0 1.5px rgba(254, 44, 85, .85); }',
         '.dwd-modal-bar-btn svg { width: 18px; height: 18px; display: block; pointer-events: none; }',
-        '#dwd-modal-fs-btn { right: var(--dwd-modal-fs-right, 8px); }',
-        '#dwd-modal-dl-btn { right: var(--dwd-modal-dl-right, 48px); }',
-        'html.dwd-placement-modal .dwd-modal-bar-btn { display: inline-flex; }',
-        'html.dwd-placement-modal.dwd-modal-ui-active .dwd-modal-bar-btn { opacity: .9; pointer-events: auto; }',
-        'html.dwd-placement-modal.dwd-modal-hover .dwd-modal-bar-btn { opacity: 1; pointer-events: auto; }',
-        'html.dwd-placement-modal .dwd-modal-bar-btn:hover { opacity: 1; background: rgba(255, 255, 255, .14); }',
+        'html.dwd-placement-modal .dwd-modal-bar-btn.is-inline { display: inline-flex; }',
+        'html.dwd-placement-modal.dwd-modal-btn-raised .dwd-modal-bar-btn.is-inline { width: 28px; height: 28px; flex: 0 0 28px; margin-right: 2px; }',
         'html.dwd-placement-modal #dwd-ab-panel, html.dwd-placement-modal #dwd-vf-panel, html.dwd-placement-modal #dwd-settings-panel, html.dwd-placement-modal #dwd-fav-archive-host { display: none !important; }',
         'html.dwd-opening-modal .dwd-modal-bar-btn, html.dwd-opening-modal #dwd-ab-panel, html.dwd-opening-modal #dwd-vf-panel, html.dwd-opening-modal #dwd-settings-panel, html.dwd-opening-modal #dwd-fav-archive-host { display: none !important; }'
       ].join('\n');
@@ -883,15 +856,14 @@
         if (emojiHost) emojiHost.classList.toggle('dwd-modal-hidden', isModal || isOverlay);
         if (isModal && emojiHost) emojiHost.classList.remove('dwd-opening-hidden');
         if (isModal && modalBar) {
-          setVar('--dwd-modal-fs-right', modalBar.fsRight);
-          setVar('--dwd-modal-dl-right', modalBar.dlRight);
-          root.style.setProperty('--dwd-modal-btn-top', modalBar.top.toFixed(1) + 'px');
+          mountModalButtonsInline(modalBar.grid);
           var clampedModalDl = Math.max(12, Math.min(vw - 266, vw - (modalBar.actionLeft - 12)));
           api.panelDlRight = clampedModalDl;
           setVar('--dwd-panel-dl-right', api.panelDlRight);
           applyModalGrid(modalBar.grid);
           bindModalButtonHover();
         } else {
+          mountModalButtonsInline(null);
           applyModalGrid(null);
         }
       }
