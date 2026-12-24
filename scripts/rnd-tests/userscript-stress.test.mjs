@@ -27,7 +27,12 @@ function makeEl(opts = {}) {
   const el = {
     tagName: String(opts.tagName || 'DIV').toUpperCase(),
     id: opts.id || '',
-    style: Object.assign({ setProperty() {}, removeProperty() {} }, opts.style || {}),
+    style: Object.assign({
+      _props: new Map(),
+      setProperty(k, v) { this._props.set(k, String(v)); },
+      getPropertyValue(k) { return this._props.get(k) || ''; },
+      removeProperty(k) { this._props.delete(k); }
+    }, opts.style || {}),
     dataset: Object.assign({}, opts.dataset || {}),
     children: [],
     parentElement: opts.parentElement || null,
@@ -107,7 +112,7 @@ function createStressEnv(initial = {}) {
   };
   const window = {
     document,
-    location: { href: 'https://www.douyin.com/?recommend=1', hostname: 'www.douyin.com' },
+    location: { href: 'https://www.douyin.com' + (initial.pathname || '/?recommend=1'), hostname: 'www.douyin.com', pathname: initial.pathname || '/' },
     get innerWidth() { return state.vw; },
     get innerHeight() { return state.vh; },
     localStorage: {
@@ -426,4 +431,97 @@ test('stress: 26-im-batch-react recognizes image and Unicode emoji items and mat
   assert.equal(addedInfo.keys.has('title:[别人点的]'), false);
   assert.equal(addedInfo.keys.has('title:[已删]'), false);
   assert.equal(addedInfo.keys.has('title:[空]'), false);
+});
+
+test('stress: /chat shell stays visible in browse+compact mode while chat lightbox still triggers overlay', () => {
+  const { window, docEl, state, ctx } = createStressEnv({ vw: 1707, vh: 996, pathname: '/chat' });
+  const code = fs.readFileSync(path.join(scriptsDir, '00-gm-shim.js'), 'utf8');
+  vm.runInNewContext(code, ctx);
+
+  const chatShell = makeEl({
+    tagName: 'DIV',
+    rect: { left: 0, top: 0, right: 1707, bottom: 996, width: 1707, height: 996 },
+    computed: { display: 'flex', visibility: 'visible', opacity: '1', position: 'fixed', zIndex: '503' }
+  });
+  chatShell.classList.add('chatDark');
+  state.pointStack = [chatShell];
+
+  window.__DWD_FLOAT_LAYOUT__.refresh();
+  assert.equal(window.__DWD_FLOAT_LAYOUT__.placement, 'default');
+  assert.equal(window.__DWD_FLOAT_LAYOUT__.mode, 'browse');
+  assert.equal(docEl.classList.contains('dwd-route-chat'), true);
+  assert.equal(docEl.classList.contains('dwd-overlay-active'), false);
+
+  const lightbox = makeEl({
+    tagName: 'DIV',
+    rect: { left: 0, top: 0, right: 1707, bottom: 996, width: 1707, height: 996 },
+    computed: { display: 'flex', visibility: 'visible', opacity: '1', position: 'fixed', zIndex: '1000' }
+  });
+  state.pointStack = [lightbox, chatShell];
+  window.__DWD_FLOAT_LAYOUT__.refresh();
+  assert.equal(window.__DWD_FLOAT_LAYOUT__.placement, 'overlay');
+  assert.equal(docEl.classList.contains('dwd-overlay-active'), true);
+});
+
+test('stress: narrow web fullscreen sets dwd-modal-btn-raised when gap between left and right grids is tight', () => {
+  const { window, docEl, state, ctx } = createStressEnv({ vw: 1280, vh: 720 });
+  const code = fs.readFileSync(path.join(scriptsDir, '00-gm-shim.js'), 'utf8');
+  vm.runInNewContext(code, ctx);
+
+  const rightGrid = makeEl({
+    tagName: 'DIV',
+    rect: { left: 852, top: 678, right: 1264, bottom: 718, width: 412, height: 40 },
+    computed: { display: 'flex', visibility: 'visible', opacity: '1' }
+  });
+  const dm = makeEl({
+    tagName: 'DIV',
+    rect: { left: 220, top: 682, right: 820, bottom: 714, width: 600, height: 32 },
+    computed: { display: 'flex', visibility: 'visible', opacity: '1' }
+  });
+  const leftGrid = makeEl({
+    tagName: 'DIV',
+    rect: { left: 16, top: 678, right: 820, bottom: 718, width: 804, height: 40 },
+    computed: { display: 'flex', visibility: 'visible', opacity: '1' }
+  });
+  leftGrid.children = [dm];
+  leftGrid.querySelector = (sel) => (sel === '.danmakuContainer' ? dm : null);
+
+  const activePlayer = makeEl({
+    tagName: 'DIV',
+    rect: { left: 0, top: 0, right: 1280, bottom: 720, width: 1280, height: 720 },
+    computed: { display: 'block', visibility: 'visible', opacity: '1' }
+  });
+  activePlayer.classList.add('xgplayer');
+  activePlayer.querySelector = (sel) => {
+    if (sel === '.xg-right-grid') return rightGrid;
+    if (sel === '.xg-left-grid') return leftGrid;
+    return null;
+  };
+  state.queryAll['.modalPlayer, .isCssFullScreen [data-e2e="feed-active-video"], .isCssFullScreen .xgplayer, .xgplayer-is-cssfullscreen'] = [activePlayer];
+
+  window.__DWD_FLOAT_LAYOUT__.refresh();
+  assert.equal(window.__DWD_FLOAT_LAYOUT__.placement, 'modal');
+  assert.equal(docEl.classList.contains('dwd-modal-btn-raised'), true);
+});
+
+test('stress: short viewport (1280x720) lowers dock bottom and avoids colliding with .xgplayer-playswitch', () => {
+  const { window, docEl, state, ctx } = createStressEnv({ vw: 1280, vh: 720 });
+  const code = fs.readFileSync(path.join(scriptsDir, '00-gm-shim.js'), 'utf8');
+  vm.runInNewContext(code, ctx);
+
+  const arrow = makeEl({ tagName: 'DIV' });
+  const sw = makeEl({
+    tagName: 'DIV',
+    rect: { left: 1228, top: 350, right: 1264, bottom: 430, width: 36, height: 80 },
+    computed: { display: 'flex', visibility: 'visible', opacity: '1', right: '16px' }
+  });
+  sw.querySelector = () => arrow;
+  state.queryAll['.xgplayer-playswitch'] = [sw];
+
+  window.__DWD_FLOAT_LAYOUT__.refresh();
+  assert.equal(window.__DWD_FLOAT_LAYOUT__.placement, 'switch');
+  const bottomVal = parseFloat(docEl.style.getPropertyValue('--dwd-dock-bottom'));
+  assert.ok(bottomVal <= 56 && bottomVal >= 8, 'expected clamped bottom, got ' + bottomVal);
+  // With 8 items in compact mode (~226px), dock top (720 - bottom - 226) must stay below playswitch bottom (430).
+  assert.ok(720 - bottomVal - 226 >= 430, 'dock must not overlap playswitch');
 });

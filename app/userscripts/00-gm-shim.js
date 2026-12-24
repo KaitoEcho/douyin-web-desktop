@@ -475,11 +475,13 @@
       var gap = gapEnd - gapStart;
       var total = 68;
       var start;
+      var raised = false;
       if (gap >= total + 4) {
         start = gapEnd - total;
       } else {
         start = Math.max(8, rect.left - total - 12);
         top = Math.max(8, Math.round(rect.top - 40));
+        raised = true;
       }
       var dlLeft = start;
       var fsLeft = start + 36;
@@ -495,6 +497,7 @@
         fsRight: vw - (fsLeft + 32),
         dlRight: vw - (dlLeft + 32),
         top: top,
+        raised: raised,
         grid: grid,
         player: best,
         actionLeft: actionLeft
@@ -617,6 +620,8 @@
       if (document.documentElement) document.documentElement.style.setProperty(name, px.toFixed(1) + 'px');
     }
     function hasBlockingOverlay(vw, vh) {
+      var p = '';
+      try { p = String(window.location && window.location.pathname || ''); } catch (e) {}
       if (document.fullscreenElement && !(document.fullscreenElement.closest && document.fullscreenElement.closest('.modalPlayer'))) {
         return true;
       }
@@ -636,6 +641,7 @@
           var cur = node;
           for (var depth = 0; cur && cur !== document.body && cur !== document.documentElement && depth < 14; depth++, cur = cur.parentElement) {
             if (cur.classList && (cur.classList.contains('modalPlayer') || cur.classList.contains('isCssFullScreen') || cur.classList.contains('xgplayer-is-cssfullscreen'))) return false;
+            if (/^\/chat(\/|$)/.test(p) && cur.classList && (cur.classList.contains('chatDark') || cur.classList.contains('chatLight'))) return false;
             if (cur.id === 'root' || cur.id === 'douyin-right-container' || cur.id === 'douyin-header') break;
             var cs;
             try { cs = getComputedStyle(cur); } catch (e) { continue; }
@@ -671,7 +677,7 @@
     function isBrowseRoute() {
       var p = '';
       try { p = String(window.location && window.location.pathname || ''); } catch (e) {}
-      return /^\/(jingxuan|search|user)(\/|$)/.test(p);
+      return /^\/(jingxuan|search|user|chat)(\/|$)/.test(p);
     }
     function hasActiveVideo(vw, vh) {
       if (isBrowseRoute()) return false;
@@ -714,34 +720,45 @@
         '  border: 1px solid var(--dwd-glass-border);',
         '  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);',
         '  backdrop-filter: blur(18px) saturate(160%); -webkit-backdrop-filter: blur(18px) saturate(160%);',
-        '  z-index: 2147483645; opacity: 0.34;',
-        '  transition: opacity 220ms ease, right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease), bottom 200ms ease;',
+        '  z-index: 2147483645; opacity: 0.56;',
+        '  transition: opacity 200ms ease, right var(--dwd-float-duration, 200ms) var(--dwd-float-ease, ease), bottom 180ms ease, padding 160ms ease, gap 160ms ease;',
         '}',
+        '#dwd-dock.is-compact { gap: 1px; padding: 3px; border-radius: 11px; }',
+        '#dwd-dock.is-compact #dwd-dock-video, #dwd-dock.is-compact #dwd-dock-global { gap: 1px; }',
+        '#dwd-dock.is-compact #dwd-dock-sep { margin: 2px 0; width: 16px; }',
+        '#dwd-dock.is-compact .dwd-dock-item { width: 26px; height: 26px; border-radius: 7px; }',
+        '#dwd-dock.is-compact .dwd-dock-item svg { width: 15px; height: 15px; }',
+        '#dwd-dock.is-compact .dwd-dock-badge { top: -4px; right: -6px; height: 12px; min-width: 12px; font-size: 8px; line-height: 12px; padding: 0 3px; }',
         '#dwd-dock:hover, #dwd-dock:focus-within, #dwd-dock.is-revealed, #dwd-dock.has-popup { opacity: 1; }',
         '#dwd-dock-video, #dwd-dock-global { display: flex; flex-direction: column; align-items: center; gap: 2px; }',
-        '#dwd-dock-sep { width: 20px; height: 1px; margin: 3px 0; background: rgba(255, 255, 255, 0.10); flex: none; }',
+        '#dwd-dock-sep { width: 20px; height: 1px; margin: 3px 0; background: rgba(255, 255, 255, 0.12); flex: none; }',
         '#dwd-dock-sep.is-hidden { display: none; }',
         'html.dwd-mode-browse #dwd-dock-video, html.dwd-mode-browse #dwd-dock-sep { display: none !important; }',
-        'html.dwd-mode-browse #dwd-dock { bottom: 148px; }',
+        'html.dwd-mode-browse #dwd-dock { bottom: var(--dwd-dock-browse-bottom, 148px); }',
+        'html.dwd-route-chat #dwd-dock { opacity: 0.30; }',
+        'html.dwd-route-chat #dwd-dock:hover, html.dwd-route-chat #dwd-dock:focus-within, html.dwd-route-chat #dwd-dock.has-popup { opacity: 1; }',
         'html.dwd-placement-modal #dwd-dock, html.dwd-opening-modal #dwd-dock, html.dwd-overlay-active #dwd-dock { display: none !important; }',
         'html.dwd-overlay-active .dwd-modal-bar-btn, html.dwd-overlay-active #dwd-ab-panel, html.dwd-overlay-active #dwd-vf-panel, html.dwd-overlay-active #dwd-settings-panel, html.dwd-overlay-active #dwd-dl-panel, html.dwd-overlay-active #dwd-dl-settings, html.dwd-overlay-active #dwd-fav-archive-host { display: none !important; }',
         '.dwd-dock-item {',
         '  position: relative; width: 32px; height: 32px; padding: 0; margin: 0; border: 0; border-radius: 9px;',
         '  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;',
-        '  background: transparent; color: rgba(255, 255, 255, 0.74); outline: none; user-select: none;',
-        '  transition: background-color 150ms ease, color 150ms ease;',
+        '  background: transparent; color: rgba(255, 255, 255, 0.80); outline: none; user-select: none;',
+        '  transition: background-color 150ms ease, color 150ms ease, transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1), width 160ms ease, height 160ms ease;',
         '}',
         '.dwd-dock-item:hover, .dwd-dock-item:focus-visible { background: var(--dwd-item-hover); color: #ffffff; }',
+        '.dwd-dock-item:active { transform: scale(0.91); }',
         '.dwd-dock-item:focus-visible { box-shadow: inset 0 0 0 1.5px rgba(254, 44, 85, 0.85); }',
         '.dwd-dock-item.is-active, .dwd-dock-item.is-open { background: var(--dwd-accent-soft); color: #ff5c7c; }',
         '.dwd-dock-item.is-hidden { display: none !important; }',
         '.dwd-dock-item svg { width: 17px; height: 17px; display: block; pointer-events: none; }',
         '.dwd-dock-badge {',
-        '  position: absolute; top: 2px; right: 2px; min-width: 13px; height: 13px; padding: 0 3px;',
-        '  border-radius: 999px; background: var(--dwd-accent); color: #fff; font: 600 9px/13px system-ui, sans-serif;',
-        '  text-align: center; pointer-events: none; display: none;',
+        '  position: absolute; top: -4px; right: -7px; min-width: 14px; height: 14px; padding: 0 3.5px;',
+        '  border-radius: 999px; background: var(--dwd-accent); color: #fff; font: 700 8.5px/14px system-ui, sans-serif;',
+        '  text-align: center; pointer-events: none; display: none; white-space: nowrap; font-variant-numeric: tabular-nums;',
+        '  box-shadow: 0 0 0 1.5px rgba(22, 24, 35, 0.92), 0 1px 3px rgba(0, 0, 0, 0.45);',
         '}',
         '.dwd-dock-badge.is-show { display: block; }',
+        '@media (prefers-reduced-motion: reduce) { #dwd-dock, .dwd-dock-item, .dwd-dock-item[data-tip]::after, .dwd-modal-bar-btn { transition: none !important; } }',
         '.dwd-dock-item[data-tip]::after {',
         '  content: attr(data-tip); position: absolute; right: calc(100% + 10px); top: 50%; transform: translateY(-50%) translateX(4px);',
         '  padding: 5px 9px; border-radius: 8px; white-space: nowrap; pointer-events: none; opacity: 0;',
@@ -758,8 +775,14 @@
         '  top: var(--dwd-modal-btn-top, calc(100vh - 38px)); width: 32px; height: 32px; padding: 0; margin: 0; border: 0;',
         '  border-radius: 8px; background: transparent; color: rgba(255, 255, 255, 0.9); cursor: pointer; z-index: 2147483646;',
         '  opacity: 0; pointer-events: none;',
-        '  transition: opacity .35s ease, visibility .35s ease, background-color .16s, color .16s;',
+        '  transition: opacity 0.5s, visibility 0.5s, background-color .16s, color .16s, transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);',
         '}',
+        '.dwd-modal-bar-btn:active { transform: scale(0.91); }',
+        'html.dwd-modal-btn-raised .dwd-modal-bar-btn {',
+        '  background: rgba(22, 24, 35, 0.68); border: 1px solid rgba(255, 255, 255, 0.14);',
+        '  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);',
+        '}',
+        'html.dwd-modal-btn-raised .dwd-modal-bar-btn:hover { background: rgba(34, 37, 52, 0.86); }',
         '.dwd-modal-bar-btn svg { width: 18px; height: 18px; display: block; pointer-events: none; }',
         '#dwd-modal-fs-btn { right: var(--dwd-modal-fs-right, 8px); }',
         '#dwd-modal-dl-btn { right: var(--dwd-modal-dl-right, 48px); }',
@@ -863,6 +886,32 @@
         root.classList.toggle('dwd-overlay-active', isOverlay);
         root.classList.toggle('dwd-mode-feed', mode === 'feed');
         root.classList.toggle('dwd-mode-browse', mode === 'browse');
+        var dockNode = document.getElementById('dwd-dock');
+        if (placement === 'switch' && hit && hit.rect) {
+          var availBelow = vh - hit.rect.bottom - 12;
+          var visCount = 8;
+          if (dockNode && dockNode.querySelectorAll) {
+            var visItems = dockNode.querySelectorAll('.dwd-dock-item:not(.is-hidden)');
+            if (visItems && visItems.length > 0) visCount = visItems.length;
+          }
+          var normalH = visCount * 32 + Math.max(0, visCount - 1) * 2 + 18;
+          var compactH = visCount * 26 + Math.max(0, visCount - 1) * 1 + 12;
+          var useCompact = availBelow < normalH + 12;
+          if (dockNode) dockNode.classList.toggle('is-compact', useCompact);
+          var estH = useCompact ? compactH : normalH;
+          var targetBottom = Math.max(8, Math.min(56, Math.floor(vh - hit.rect.bottom - estH - 12)));
+          setVar('--dwd-dock-bottom', targetBottom);
+        } else {
+          if (dockNode) dockNode.classList.remove('is-compact');
+          setVar('--dwd-dock-bottom', 56);
+        }
+        var pNow = '';
+        try { pNow = String(window.location && window.location.pathname || ''); } catch (e) {}
+        var isChatRoute = /^\/chat(\/|$)/.test(pNow);
+        root.classList.toggle('dwd-route-chat', isChatRoute);
+        if (isChatRoute && dockNode) dockNode.classList.add('is-compact');
+        setVar('--dwd-dock-browse-bottom', isChatRoute ? 92 : 148);
+        root.classList.toggle('dwd-modal-btn-raised', !!(isModal && modalBar && modalBar.raised));
         if (isModal) {
           if (openingTimer) { clearTimeout(openingTimer); openingTimer = 0; }
           root.classList.remove('dwd-opening-modal');

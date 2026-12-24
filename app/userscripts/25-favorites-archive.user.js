@@ -317,7 +317,7 @@
       'input.search::placeholder{color:#8b92a6;}',
       'input.search:focus,select:focus{background:rgba(255,255,255,.09);box-shadow:0 0 0 1.5px var(--dwd-accent,#fe2c55);}',
       'select option{background:#181a26;color:#f3f4f7;}',
-      'input.search{flex:1 1 150px;min-width:110px;}',
+      'input.search{flex:1 1 100%;min-width:110px;}',
       '.meta{display:flex;align-items:center;justify-content:space-between;padding:0 16px 10px;font-size:12px;color:#8b92a6;font-variant-numeric:tabular-nums;}',
       '.list{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:4px 16px 14px;display:flex;flex-direction:column;gap:8px;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.16) transparent;}',
       '.item{display:block;padding:10px 12px;border-radius:8px;text-decoration:none;color:inherit;background:rgba(255,255,255,.04);transition:background-color 140ms ease;}',
