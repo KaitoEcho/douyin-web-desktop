@@ -1887,6 +1887,86 @@
     secScripts.appendChild(saveBtn);
     general.appendChild(secScripts);
 
+    /* ---- 常规：缓存管理（安全清理可再生缓存） ---- */
+    var secCache = mk('section', 'dwd-set-section');
+    secCache.appendChild(mk('div', 'dwd-set-section-title', '缓存管理'));
+    var cacheInfoEl = mk('div', 'dwd-set-note', '正在统计缓存大小…');
+    cacheInfoEl.style.marginTop = '0';
+    secCache.appendChild(cacheInfoEl);
+    secCache.appendChild(mk('div', 'dwd-set-hint', '仅清理可再生网页/代码/GPU 缓存与旧日志，不会清除登录状态、Cookie、收藏归档或脚本设置。'));
+    var cacheActions = mk('div', 'dwd-set-row');
+    cacheActions.style.marginTop = '10px';
+    var cacheConfirm = false;
+    function fmtMb(bytes) {
+      var b = Math.max(0, Number(bytes) || 0);
+      return (b / (1024 * 1024)).toFixed(b >= 10 * 1024 * 1024 ? 1 : 2) + ' MB';
+    }
+    function refreshCacheInfo() {
+      if (typeof window.__dyGetCacheInfo !== 'function') {
+        cacheInfoEl.textContent = '当前环境不支持缓存统计。';
+        return;
+      }
+      window.__dyGetCacheInfo().then(function (res) {
+        if (!res || !res.ok) { cacheInfoEl.textContent = '读取缓存大小失败。'; return; }
+        var msg = '可清理缓存：' + fmtMb(res.cleanableBytes) + '　｜　data 总大小：' + fmtMb(res.dataBytes);
+        if (typeof res.lastCleanedBytes === 'number' && res.lastCleanedBytes > 0) {
+          msg += '\n上次清理释放：' + fmtMb(res.lastCleanedBytes);
+        }
+        cacheInfoEl.style.whiteSpace = 'pre-line';
+        cacheInfoEl.textContent = msg;
+      }).catch(function () {
+        cacheInfoEl.textContent = '读取缓存大小失败。';
+      });
+    }
+    var cacheCleanBtn = button('重启并清理缓存', 'dwd-set-btn dwd-set-btn-secondary dwd-set-grow', function () {
+      if (typeof window.__dyRestartAndCleanCache !== 'function') {
+        cacheInfoEl.textContent = '当前环境不支持自动清理重启。';
+        setTone(cacheInfoEl, 'error');
+        return;
+      }
+      if (!cacheConfirm) {
+        cacheConfirm = true;
+        cacheCleanBtn.textContent = '确认重启并清理？';
+        cacheCleanBtn.classList.remove('dwd-set-btn-secondary');
+        cacheCleanBtn.classList.add('dwd-set-btn-primary');
+        cacheCancelBtn.style.display = '';
+        return;
+      }
+      cacheCleanBtn.disabled = true;
+      cacheCancelBtn.style.display = 'none';
+      cacheCleanBtn.textContent = '正在重启并清理…';
+      window.__dyRestartAndCleanCache().then(function (res) {
+        if (!res || !res.ok) {
+          cacheConfirm = false;
+          cacheCleanBtn.disabled = false;
+          cacheCleanBtn.textContent = '重启并清理缓存';
+          cacheCleanBtn.classList.remove('dwd-set-btn-primary');
+          cacheCleanBtn.classList.add('dwd-set-btn-secondary');
+          cacheInfoEl.textContent = '操作失败：' + ((res && res.error) || '未知错误');
+          setTone(cacheInfoEl, 'error');
+        }
+      }).catch(function (e) {
+        cacheConfirm = false;
+        cacheCleanBtn.disabled = false;
+        cacheCleanBtn.textContent = '重启并清理缓存';
+        cacheInfoEl.textContent = '操作失败：' + ((e && e.message) || '未知错误');
+        setTone(cacheInfoEl, 'error');
+      });
+    });
+    var cacheCancelBtn = button('取消', 'dwd-set-btn dwd-set-btn-ghost', function () {
+      cacheConfirm = false;
+      cacheCleanBtn.textContent = '重启并清理缓存';
+      cacheCleanBtn.classList.remove('dwd-set-btn-primary');
+      cacheCleanBtn.classList.add('dwd-set-btn-secondary');
+      cacheCancelBtn.style.display = 'none';
+    });
+    cacheCancelBtn.style.display = 'none';
+    cacheActions.appendChild(cacheCleanBtn);
+    cacheActions.appendChild(cacheCancelBtn);
+    secCache.appendChild(cacheActions);
+    general.appendChild(secCache);
+    refreshCacheInfo();
+
     /* ---- 增强：原有即时开关与配置入口 ---- */
     var enhance = pages.enhance;
     var enhNote = mk('div', 'dwd-set-lead', '点击开关即时生效，并保存为默认值。');

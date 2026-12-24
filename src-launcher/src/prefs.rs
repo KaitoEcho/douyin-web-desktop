@@ -604,6 +604,134 @@ pub fn log_line(data_dir: &Path, msg: &str) {
     }
 }
 
+pub const CACHE_CLEANUP_MARKER: &str = ".clean-cache-on-start";
+pub const CACHE_CLEANUP_RESULT: &str = "cache-cleanup-result.json";
+const SAFE_CACHE_REL_PATHS: &[&str] = &[
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "DawnGraphiteCache",
+    "DawnWebGPUCache",
+    "Media Cache",
+    "Service Worker/CacheStorage",
+    "Service Worker/ScriptCache",
+];
+
+#[derive(Debug, Clone, Default)]
+pub struct CacheInfo {
+    pub cleanable_bytes: u64,
+    pub data_bytes: u64,
+    pub log_bytes: u64,
+    pub last_cleaned_bytes: Option<u64>,
+}
+
+pub fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        total = total.saturating_add(dir_size_bytes(&entry.path()));
+    }
+    total
+}
+
+fn cache_default_dir(profile_dir: &Path) -> PathBuf {
+    profile_dir.join("EBWebView").join("Default")
+}
+
+pub fn inspect_cache(data_dir: &Path, profile_dir: &Path) -> CacheInfo {
+    let def = cache_default_dir(profile_dir);
+    let mut cleanable = 0u64;
+    for rel in SAFE_CACHE_REL_PATHS {
+        cleanable = cleanable.saturating_add(dir_size_bytes(&def.join(rel)));
+    }
+    let log_old = data_dir.join("launcher.log.old");
+    let log_old_bytes = dir_size_bytes(&log_old);
+    let log_bytes = dir_size_bytes(&data_dir.join("launcher.log")).saturating_add(log_old_bytes);
+    cleanable = cleanable.saturating_add(log_old_bytes);
+    let last_cleaned_bytes = fs::read_to_string(data_dir.join(CACHE_CLEANUP_RESULT))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("freedBytes").and_then(|n| n.as_u64()));
+    CacheInfo {
+        cleanable_bytes: cleanable,
+        data_bytes: dir_size_bytes(data_dir),
+        log_bytes,
+        last_cleaned_bytes,
+    }
+}
+
+pub fn request_cache_cleanup(data_dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(data_dir).map_err(|e| format!("创建数据目录失败：{e}"))?;
+    fs::write(data_dir.join(CACHE_CLEANUP_MARKER), b"1")
+        .map_err(|e| format!("写入清理标记失败：{e}"))
+}
+
+/// Safely removes only allowlisted regenerable WebView2 caches before WebView2 starts.
+/// Preserves Cookies, Local Storage, Session Storage, IndexedDB, Preferences, Login Data, Web Data.
+pub fn cleanup_caches_if_requested(
+    data_dir: &Path,
+    profile_dir: &Path,
+    force: bool,
+) -> Option<u64> {
+    let marker = data_dir.join(CACHE_CLEANUP_MARKER);
+    let has_marker = marker.is_file();
+    if has_marker {
+        let _ = fs::remove_file(&marker);
+    }
+    if !force && !has_marker {
+        return None;
+    }
+    let def = cache_default_dir(profile_dir);
+    let mut freed = 0u64;
+    for rel in SAFE_CACHE_REL_PATHS {
+        let target = def.join(rel);
+        if !target.exists() {
+            continue;
+        }
+        let before = dir_size_bytes(&target);
+        let res = if target.is_dir() {
+            fs::remove_dir_all(&target)
+        } else {
+            fs::remove_file(&target)
+        };
+        if res.is_ok() {
+            freed = freed.saturating_add(before);
+        } else {
+            let after = dir_size_bytes(&target);
+            freed = freed.saturating_add(before.saturating_sub(after));
+        }
+    }
+    let log_old = data_dir.join("launcher.log.old");
+    if log_old.is_file() {
+        let sz = dir_size_bytes(&log_old);
+        if fs::remove_file(&log_old).is_ok() {
+            freed = freed.saturating_add(sz);
+        }
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let result = serde_json::json!({ "freedBytes": freed, "at": ts });
+    let _ = fs::write(
+        data_dir.join(CACHE_CLEANUP_RESULT),
+        serde_json::to_string(&result).unwrap_or_default(),
+    );
+    log_line(data_dir, &format!("[cache] cleaned bytes={freed}"));
+    Some(freed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1076,5 +1204,71 @@ mod tests {
         assert!(p2.skipped_version.is_none());
         assert!(p2.fullscreen_shortcut.is_none());
         assert_eq!(p2.media, p1.media);
+    }
+
+    #[test]
+    fn cache_cleanup_removes_only_regenerable_caches_and_preserves_user_data() {
+        let td = TempDir::new("safe-cache-cleanup");
+        let data = td.path.join("data");
+        let prof = data.join("webview2-profile");
+        let def = prof.join("EBWebView").join("Default");
+        for rel in [
+            "Cache",
+            "Code Cache",
+            "GPUCache",
+            "DawnGraphiteCache",
+            "DawnWebGPUCache",
+            "Media Cache",
+            "Service Worker/CacheStorage",
+            "Service Worker/ScriptCache",
+        ] {
+            let p = def.join(rel);
+            fs::create_dir_all(&p).unwrap();
+            fs::write(p.join("blob.bin"), vec![1u8; 1024]).unwrap();
+        }
+        fs::write(data.join("launcher.log.old"), vec![2u8; 512]).unwrap();
+        let net = def.join("Network");
+        let ls = def.join("Local Storage");
+        let idb = def.join("IndexedDB");
+        let ss = def.join("Session Storage");
+        let sw_db = def.join("Service Worker/Database");
+        for p in [&net, &ls, &idb, &ss, &sw_db] {
+            fs::create_dir_all(p).unwrap();
+        }
+        fs::write(net.join("Cookies"), b"cookie-data").unwrap();
+        fs::write(ls.join("leveldb"), b"ls-data").unwrap();
+        fs::write(idb.join("archive"), b"idb-data").unwrap();
+        fs::write(ss.join("sess"), b"ss-data").unwrap();
+        fs::write(sw_db.join("db"), b"sw-db").unwrap();
+        fs::write(def.join("Preferences"), b"{}").unwrap();
+        fs::write(def.join("Login Data"), b"login").unwrap();
+        fs::write(def.join("Web Data"), b"web").unwrap();
+        fs::write(data.join("download-preferences.json"), b"{}").unwrap();
+
+        let before = inspect_cache(&data, &prof);
+        assert_eq!(before.cleanable_bytes, 8 * 1024 + 512);
+        assert!(cleanup_caches_if_requested(&data, &prof, false).is_none());
+        assert!(def.join("Cache/blob.bin").exists());
+
+        request_cache_cleanup(&data).unwrap();
+        let freed = cleanup_caches_if_requested(&data, &prof, false).unwrap();
+        assert_eq!(freed, 8 * 1024 + 512);
+        assert!(!data.join(CACHE_CLEANUP_MARKER).exists());
+        assert!(!def.join("Cache").exists());
+        assert!(!def.join("Code Cache").exists());
+        assert!(!def.join("Service Worker/CacheStorage").exists());
+        assert!(!data.join("launcher.log.old").exists());
+        assert_eq!(fs::read(net.join("Cookies")).unwrap(), b"cookie-data");
+        assert_eq!(fs::read(ls.join("leveldb")).unwrap(), b"ls-data");
+        assert_eq!(fs::read(idb.join("archive")).unwrap(), b"idb-data");
+        assert_eq!(fs::read(ss.join("sess")).unwrap(), b"ss-data");
+        assert_eq!(fs::read(sw_db.join("db")).unwrap(), b"sw-db");
+        assert!(def.join("Preferences").exists());
+        assert!(def.join("Login Data").exists());
+        assert!(def.join("Web Data").exists());
+        assert!(data.join("download-preferences.json").exists());
+        let after = inspect_cache(&data, &prof);
+        assert_eq!(after.cleanable_bytes, 0);
+        assert_eq!(after.last_cleaned_bytes, Some(8 * 1024 + 512));
     }
 }

@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "douyin-launch"
-version = "2.9.5"
+version = "2.9.6"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",

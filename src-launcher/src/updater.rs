@@ -332,16 +332,13 @@ fn extract_zip(zip_path: &Path, stage: &Path) -> Result<(), String> {
         }) {
             return Err("更新包含非法路径，已取消更新".into());
         }
-        if relpath
-            .components()
-            .next()
-            .map(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("data"))
-            .unwrap_or(false)
-            || relpath
-                .components()
-                .next()
-                .map(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case(TXN_DIR))
-                .unwrap_or(false)
+        let is_protected = |c: Component<'_>| {
+            let s = c.as_os_str().to_string_lossy();
+            s.eq_ignore_ascii_case("data") || s.eq_ignore_ascii_case(TXN_DIR)
+        };
+        let mut comps = relpath.components();
+        if comps.next().map(is_protected).unwrap_or(false)
+            || comps.next().map(is_protected).unwrap_or(false)
         {
             return Err("更新包包含受保护目录，已取消更新".into());
         }
@@ -363,6 +360,38 @@ fn extract_zip(zip_path: &Path, stage: &Path) -> Result<(), String> {
         }
         out.flush().map_err(|e| format!("写入文件失败：{e}"))?;
     }
+    unwrap_single_top_dir(stage)?;
+    Ok(())
+}
+
+/// If an archive wraps all files in a single top-level directory (e.g. `DouyinWebDesktop/`),
+/// hoist its contents up into `stage` so downstream staging/copy logic handles both layouts.
+fn unwrap_single_top_dir(stage: &Path) -> Result<(), String> {
+    if stage.join("DouyinLaunch.exe").is_file() {
+        return Ok(());
+    }
+    let entries: Vec<PathBuf> = fs::read_dir(stage)
+        .map_err(|e| format!("读取解压目录失败：{e}"))?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    if entries.len() != 1 || !entries[0].is_dir() {
+        return Ok(());
+    }
+    let wrapper = &entries[0];
+    if !wrapper.join("DouyinLaunch.exe").is_file() {
+        return Ok(());
+    }
+    let children: Vec<(String, PathBuf)> = fs::read_dir(wrapper)
+        .map_err(|e| format!("读取顶层目录失败：{e}"))?
+        .flatten()
+        .map(|e| (e.file_name().to_string_lossy().to_string(), e.path()))
+        .collect();
+    for (name, src) in children {
+        let dst = stage.join(&name);
+        fs::rename(&src, &dst).map_err(|e| format!("展开更新目录失败：{e}"))?;
+    }
+    let _ = fs::remove_dir(wrapper);
     Ok(())
 }
 
@@ -768,7 +797,7 @@ pub fn prepare_update(data_dir: &Path) -> Result<Value, String> {
     result
 }
 
-fn wait_for_pid(pid: u32, timeout_ms: u32) -> bool {
+pub fn wait_for_pid(pid: u32, timeout_ms: u32) -> bool {
     if pid == 0 {
         return true;
     }

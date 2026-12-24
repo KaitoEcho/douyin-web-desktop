@@ -1305,6 +1305,8 @@ fn build_init_script(
   window.__dyStartUpdate = function() { return rpc('startUpdate', null); };
   window.__dyOpenRepo = function() { return rpc('openRepo', null); };
   window.__dyCopyLoginCookies = function() { return rpc('copyLoginCookies', null); };
+  window.__dyGetCacheInfo = function() { return rpc('getCacheInfo', null); };
+  window.__dyRestartAndCleanCache = function() { return rpc('restartAndCleanCache', null); };
   function shortcutFromEvent(e) {
     var key = '', fn = false;
     if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.key)) { key = e.key; fn = true; }
@@ -1828,6 +1830,60 @@ fn handle_web_message(state: &Rc<AppState>, source: &str, raw: &str) {
         "copyLoginCookies" => {
             if let Some(wv) = state.webview.borrow().as_ref() {
                 copy_douyin_cookies_to_clipboard(wv, state.hwnd, rpc_id);
+            }
+        }
+        "getCacheInfo" => {
+            let data_dir = state.data_dir.clone();
+            let profile_dir = prefs::resolve_profile_dir(&data_dir);
+            let hwnd_raw = state.hwnd.0 as usize;
+            std::thread::spawn(move || {
+                let info = prefs::inspect_cache(&data_dir, &profile_dir);
+                post_json_to_ui(
+                    hwnd_raw,
+                    json!({
+                        "type": "rpc",
+                        "id": rpc_id,
+                        "ok": true,
+                        "result": {
+                            "ok": true,
+                            "cleanableBytes": info.cleanable_bytes,
+                            "dataBytes": info.data_bytes,
+                            "logBytes": info.log_bytes,
+                            "lastCleanedBytes": info.last_cleaned_bytes
+                        }
+                    }),
+                );
+            });
+        }
+        "restartAndCleanCache" => {
+            let res = (|| -> std::result::Result<(), String> {
+                prefs::request_cache_cleanup(&state.data_dir)?;
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("无法获取程序路径：{e}"))?;
+                let mut cmd = std::process::Command::new(exe);
+                cmd.arg("--clean-cache-after-pid")
+                    .arg(std::process::id().to_string());
+                cmd.spawn().map_err(|e| format!("重启失败：{e}"))?;
+                Ok(())
+            })();
+            match res {
+                Ok(()) => {
+                    if let Some(wv) = state.webview.borrow().as_ref() {
+                        send_rpc_reply(wv, rpc_id, true, json!({ "ok": true, "restarting": true }));
+                    }
+                    let hwnd_raw = state.hwnd.0 as usize;
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                        unsafe {
+                            let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                        }
+                    });
+                }
+                Err(e) => {
+                    if let Some(wv) = state.webview.borrow().as_ref() {
+                        send_rpc_reply(wv, rpc_id, true, json!({ "ok": false, "error": e }));
+                    }
+                }
             }
         }
         "fullscreen" => {
@@ -2485,6 +2541,14 @@ fn main() {
     if cli_args.get(1).map(|s| s.as_str()) == Some("--rollback-update") {
         std::process::exit(updater::run_rollback_update(&cli_args[1..]));
     }
+    let force_clean_cache = if cli_args.get(1).map(|s| s.as_str()) == Some("--clean-cache-after-pid") {
+        if let Some(pid) = cli_args.get(2).and_then(|s| s.parse::<u32>().ok()) {
+            let _ = updater::wait_for_pid(pid, 10_000);
+        }
+        true
+    } else {
+        false
+    };
     TRACE_T0.get_or_init(Instant::now);
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -2516,6 +2580,7 @@ fn main() {
         }));
     }
     let profile_dir = prefs::resolve_profile_dir(&data_dir);
+    let _ = prefs::cleanup_caches_if_requested(&data_dir, &profile_dir, force_clean_cache);
     let initial_prefs = prefs::read_prefs(&data_dir);
     prefs::log_line(
         &data_dir,

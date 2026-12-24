@@ -28,9 +28,9 @@ Copy-Item (Join-Path $Root 'LICENSE'),(Join-Path $Root 'LICENSES.md'),(Join-Path
 Copy-Item (Join-Path $Root 'licenses\GPL-3.0.txt') (Join-Path $PkgDir 'licenses\GPL-3.0.txt')
 
 @"
-Douyin Web Desktop v2.9.5 便携包
+Douyin Web Desktop v2.9.6 便携包
 ==============================
-1. 解压到任意目录（支持中文和空格路径）后，双击 DouyinLaunch.exe 即可使用。
+1. 解压后会得到一个 DouyinWebDesktop 文件夹（支持中文和空格路径），进入后双击 DouyinLaunch.exe 即可使用。
 2. 登录态、下载偏好与日志默认保存在 %LOCALAPPDATA%\DouyinWebDesktop，升级程序不丢登录。
 3. 如需将所有数据保存在便携包同目录（如 U 盘），请在 DouyinLaunch.exe 同级新建一个名为 data 的空文件夹。
 4. 快捷键：
@@ -43,13 +43,15 @@ Douyin Web Desktop v2.9.5 便携包
 "@ | Set-Content -Path (Join-Path $PkgDir '使用说明.txt') -Encoding UTF8
 
 Write-Host '[3/4] Creating zip archive...'
+$TopDir = 'DouyinWebDesktop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $Zip = [System.IO.Compression.ZipFile]::Open($ZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
 try {
   $ZipFiles = Get-ChildItem -LiteralPath $PkgDir -Recurse -File | Sort-Object FullName
   foreach ($File in $ZipFiles) {
-    $EntryName = $File.FullName.Substring($PkgDir.Length + 1).Replace('\', '/')
+    $RelPath = $File.FullName.Substring($PkgDir.Length + 1).Replace('\', '/')
+    $EntryName = "$TopDir/$RelPath"
     [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($Zip, $File.FullName, $EntryName, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
   }
 } finally {
@@ -68,7 +70,7 @@ Write-Host '[4/4] Generating SHA256 manifest...'
 $ShaOut = Join-Path $Root 'releases\PACKAGE_SHA256.txt'
 New-Item -ItemType Directory -Force -Path (Split-Path $ShaOut) | Out-Null
 $Items = Get-ChildItem -Path $PkgDir -Recurse -File | Sort-Object FullName
-$Lines = @("# Douyin Web Desktop v2.9.5 Portable SHA256")
+$Lines = @("# Douyin Web Desktop v2.9.6 Portable SHA256")
 foreach ($it in $Items) {
   $h = (Get-FileHash $it.FullName -Algorithm SHA256).Hash.ToLower()
   $rel = $it.FullName.Substring($PkgDir.Length + 1).Replace('\', '/')
