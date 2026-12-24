@@ -253,10 +253,6 @@
       }
     }
 
-    function isAwemeEndpoint(url) {
-      return typeof url === 'string' && url.indexOf('/aweme/v1/web/') >= 0;
-    }
-
     function resolveFromFiber(el) {
       var cur = el;
       for (var depth = 0; cur && depth < 12; depth++, cur = cur.parentElement) {
@@ -280,44 +276,6 @@
       }
       return null;
     }
-
-    try {
-      var origFetch = window.fetch;
-      if (typeof origFetch === 'function') {
-        window.fetch = function (input, init) {
-          var url = typeof input === 'string' ? input : (input && input.url) || '';
-          var p = origFetch.apply(this, arguments);
-          if (isAwemeEndpoint(url) && p && typeof p.then === 'function') {
-            p.then(function (resp) {
-              if (!resp || !resp.ok || typeof resp.clone !== 'function') return;
-              resp.clone().json().then(function (j) { ingestPayload(url, j); }).catch(function () {});
-            }).catch(function () {});
-          }
-          return p;
-        };
-      }
-    } catch (e) {}
-
-    try {
-      var origOpen = XMLHttpRequest.prototype.open;
-      var origSend = XMLHttpRequest.prototype.send;
-      XMLHttpRequest.prototype.open = function (method, url) {
-        this.__dwdUrl = typeof url === 'string' ? url : String(url || '');
-        return origOpen.apply(this, arguments);
-      };
-      XMLHttpRequest.prototype.send = function () {
-        if (isAwemeEndpoint(this.__dwdUrl)) {
-          this.addEventListener('load', function () {
-            try {
-              if (this.status >= 200 && this.status < 300 && this.responseText) {
-                ingestPayload(this.__dwdUrl, JSON.parse(this.responseText));
-              }
-            } catch (e) {}
-          }, { once: true });
-        }
-        return origSend.apply(this, arguments);
-      };
-    } catch (e) {}
 
     window.__DWD_AWEME_CACHE__ = {
       get: function (id) { return cache.get(String(id || '').trim()) || null; },
