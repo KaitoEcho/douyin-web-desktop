@@ -503,7 +503,7 @@
     }
     function isOwnNode(node) {
       if (!node || !node.closest) return false;
-      if (node.closest('#dwd-dock, #dwd-modal-fs-btn, #dwd-modal-dl-btn, #dwd-ab-btn, #dwd-pip-btn, #dwd-fullscreen-btn, #dwd-settings-panel, #dwd-ab-panel, #dwd-vf-panel, #dwd-dl-panel, #dq-emoji-manager-host, #dwd-fav-archive-host')) return true;
+      if (node.closest('#dwd-dock, #dwd-modal-fs-btn, #dwd-modal-dl-btn, #dwd-ab-btn, #dwd-pip-btn, #dwd-fullscreen-btn, #dwd-settings-panel, #dwd-ab-panel, #dwd-vf-panel, #dwd-dl-panel, #dq-emoji-manager-host, #dwd-fav-archive-host, #dwd-im-react-pill, #dwd-im-react-panel, #dwd-im-react-progress')) return true;
       if (node.closest('[title="保存当前作品（可选择内容）"], [title="功能开关"]')) return true;
       return false;
     }

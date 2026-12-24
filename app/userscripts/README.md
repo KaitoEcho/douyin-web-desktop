@@ -14,6 +14,9 @@
 | `21-emoji-manager.js` | 收藏表情管理：虚拟网格、批量删除核对、格式转换与下载、长按拖出；默认关闭，详情见 [说明](../../docs/emoji-manager/README.md) | MIT |
 | `22-ab-loop.user.js` | A-B 片段循环：右下角 AB 圆钮，设 A/设 B/清除，可输入时间；由增强页独立开关 `abLoopEnabled` 控制显隐（默认开），`abLoopAutoJump` 控制设好后自动跳 A（默认开）；A=0 可用，切换视频自动清理，不依赖 10 号增强 | MIT |
 | `23-pip.user.js` | 画中画（实验性）：增强页独立开关 `pipEnabled`（默认关）；右下角顶部原生 PiP 按钮，调用 `video.requestPictureInPicture()`，点击时解除抖音的 `disablepictureinpicture` 标记；事件上报宿主 `pipState`；支持 PiP 窗口滚轮切上一条/下一条（宿主通过 CDP `userGesture` 调不可写入口 `__DWD_PIP_CMD__`，脚本先确认有原生切换箭头，再退出旧 PiP→点箭头→等新 feed-active/弹层视频→重新进入 PiP，1.5s 冷却）；不复制视频节点，不接管站点 MediaSession | MIT |
+| `24-video-filter.user.js` | 画面调色与变换：增强页独立开关 `videoFilterEnabled`（默认关）；支持亮度/对比度/饱和度/色相/模糊/缩放/旋转与镜像，集成到统一 Dock | MIT |
+| `25-favorites-archive.user.js` | 喜欢/收藏本地归档库（只读）：被动监听接口写入本地 IndexedDB，支持搜索、筛选、排序与 JSON/CSV 导出 | MIT |
+| `26-im-batch-react.user.js` | 私信消息批量表情回应：右键消息时出现「批量多选」胶囊，通过 React Fiber 展开全部 214 个表情，支持搜索过滤、长按左键拖选、识别本人已添加表情（`se:`/`e:`）、按选中或全部取消、记住本次选择开关（默认关）及单条 100 保护上限 | MIT |
 
 - 默认禁用：`10`、`17`、`21`，由 `src-launcher/src/prefs.rs::DEFAULT_DISABLED_SCRIPTS` 决定。用户在设置里启用全部后 `disabled_scripts` 是空数组，必须原样保留。
 - `22-ab-loop.user.js` 是始终加载的基础功能脚本；不要加入默认禁用列表，也不要把它当作 10 号的子模块。它的启用状态由偏好 `abLoopEnabled` 决定，不要在脚本文件名层面过滤。

@@ -378,3 +378,52 @@ test('stress: Douyin Web Fullscreen (.isCssFullScreen + toast overlay) enters mo
   assert.equal(docEl.classList.contains('dwd-placement-modal'), true);
   assert.equal(docEl.classList.contains('dwd-overlay-active'), false);
 });
+
+test('stress: 26-im-batch-react recognizes image and Unicode emoji items and matches stably', () => {
+  const { window, ctx } = createStressEnv({ vw: 1600, vh: 900 });
+  const code = fs.readFileSync(path.join(scriptsDir, '26-im-batch-react.user.js'), 'utf8');
+  vm.runInNewContext(code, ctx);
+  const api = window.__DWD_IM_BATCH_REACT__;
+
+  assert.equal(api.isEmojiText('😀'), true);
+  assert.equal(api.isEmojiText('❤️'), true);
+  assert.equal(api.isEmojiText('abc'), false);
+  assert.equal(api.isEmojiText('123'), false);
+
+  const mkImg = (src, alt) => ({
+    isConnected: true,
+    currentSrc: src,
+    getAttribute: (k) => (k === 'src' ? src : (k === 'alt' ? alt : '')),
+    getBoundingClientRect: () => ({ width: 28, height: 28, left: 0, top: 0, right: 28, bottom: 28 }),
+    closest: () => null,
+    _computed: { display: 'block', visibility: 'visible', opacity: '1' }
+  });
+  const root = {
+    querySelectorAll: (sel) => (sel === 'img'
+      ? [mkImg('https://cdn.example/e1.png?sig=1', '[流泪]'), mkImg('https://cdn.example/e2.png?sig=2', '[微笑]'), mkImg('https://cdn.example/e1.png?sig=3', '[流泪]')]
+      : [])
+  };
+  const items = api.extractEmojiItems(root);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].key, 'title:[流泪]');
+  assert.equal(api.matchEmojiItem(items, { key: 'title:[微笑]', label: '[微笑]', index: 1 }).label, '[微笑]');
+  assert.equal(api.matchEmojiItem(items, { key: 'img:missing', label: '', index: 0 }).key, 'title:[流泪]');
+
+  const addedInfo = api.extractAddedReactionsInfo({
+    property: {
+      'se:[流泪]': [{ userId: '100', status: 1 }],
+      'e:[微笑]': [{ userId: '100', status: 1 }],
+      'se:[别人点的]': [{ userId: '200', status: 1 }],
+      'se:[已删]': [{ userId: '100', status: 0 }],
+      'e:angry': [{ userId: '100', status: 1 }],
+      'e:[空]': []
+    }
+  }, '100');
+  assert.equal(addedInfo.count, 3);
+  assert.equal(addedInfo.keys.has('title:[流泪]'), true);
+  assert.equal(addedInfo.keys.has('title:[微笑]'), true);
+  assert.equal(addedInfo.keys.has('title:[angry]'), true);
+  assert.equal(addedInfo.keys.has('title:[别人点的]'), false);
+  assert.equal(addedInfo.keys.has('title:[已删]'), false);
+  assert.equal(addedInfo.keys.has('title:[空]'), false);
+});
