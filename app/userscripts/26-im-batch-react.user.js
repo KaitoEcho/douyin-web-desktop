@@ -80,18 +80,30 @@
     }
   }
 
+  function normalizeSavedKeys(arr) {
+    if (!Array.isArray(arr)) return [];
+    var seen = new Set();
+    var out = [];
+    for (var i = 0; i < arr.length; i++) {
+      var k = arr[i];
+      if (typeof k !== 'string' || !k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(k);
+    }
+    return out;
+  }
+
   function loadSavedKeys() {
     try {
       var raw = localStorage.getItem(SAVED_KEYS_KEY);
       if (!raw) return [];
-      var arr = JSON.parse(raw);
-      return Array.isArray(arr) ? arr.filter(function (x) { return typeof x === 'string'; }) : [];
+      return normalizeSavedKeys(JSON.parse(raw));
     } catch (e) { return []; }
   }
 
   function saveSelectedKeys(keys) {
     if (!state.remember) return;
-    try { localStorage.setItem(SAVED_KEYS_KEY, JSON.stringify(Array.isArray(keys) ? keys : [])); } catch (e) {}
+    try { localStorage.setItem(SAVED_KEYS_KEY, JSON.stringify(normalizeSavedKeys(keys))); } catch (e) {}
   }
 
   function findFiberMessage(el) {
@@ -99,9 +111,12 @@
     try {
       var fk = Object.keys(el).find(function (k) { return k.indexOf('__reactFiber$') === 0; });
       if (!fk) return null;
-      for (var f = el[fk], i = 0; f && i < 18; f = f.return, i++) {
-        if (f.memoizedProps && f.memoizedProps.message && typeof f.memoizedProps.message === 'object') {
-          return f.memoizedProps.message;
+      for (var f = el[fk], i = 0; f && i < 24; f = f.return, i++) {
+        var mp = f.memoizedProps;
+        if (!mp || typeof mp !== 'object') continue;
+        var cand = mp.message || mp.messageInfo || mp.msg;
+        if (cand && typeof cand === 'object' && (cand.property || cand.serverId || cand.messageId)) {
+          return cand;
         }
       }
     } catch (e) {}
@@ -170,10 +185,11 @@
       var k = keys[i];
       var list = prop[k];
       if (!Array.isArray(list) || list.length === 0) continue;
-      // Ignore soft-deleted / inactive entries (status !== 1).
+      // Douyin Web IM uses deleted=1 for removed reactions and status=1/2 for active reactions (status=0 is inactive/deleted).
       var active = list.filter(function (entry) {
         if (!entry || typeof entry !== 'object') return false;
-        if (entry.status !== undefined && Number(entry.status) !== 1) return false;
+        if (entry.deleted === true || Number(entry.deleted) === 1) return false;
+        if (entry.status !== undefined && Number(entry.status) === 0) return false;
         if (uidFilter && entry.userId !== undefined && String(entry.userId) !== uidFilter) return false;
         return true;
       });
@@ -191,6 +207,25 @@
     return extractAddedReactionsInfo(msg, myUserId).keys;
   }
 
+  function extractDomReactionKeys(el) {
+    var out = new Set();
+    var count = 0;
+    if (!el || !el.closest) return { keys: out, count: 0 };
+    var wrap = el.closest('.ContentBottomEmojiReplyemojiReplyPanel') || (el.querySelector && el.querySelector('.ContentBottomEmojiReplyemojiReplyPanel'));
+    if (!wrap || !wrap.querySelectorAll) return { keys: out, count: 0 };
+    var imgs = wrap.querySelectorAll('img');
+    for (var i = 0; i < imgs.length; i++) {
+      var im = imgs[i];
+      var name = (im.getAttribute('title') || im.getAttribute('alt') || '').trim();
+      if (!name) continue;
+      var key = 'title:' + name;
+      if (out.has(key)) continue;
+      out.add(key);
+      count++;
+    }
+    return { keys: out, count: count };
+  }
+
   function syncAddedReactions(popEl) {
     var msg = findFiberMessage(popEl) || findFiberMessage(state.targetEl);
     var myUid = detectMyUserId();
@@ -201,8 +236,9 @@
       state.addedCount = info.count;
       return;
     }
-    state.addedKeys = new Set();
-    state.addedCount = 0;
+    var domInfo = extractDomReactionKeys(state.targetEl);
+    state.addedKeys = domInfo.keys;
+    state.addedCount = domInfo.count;
   }
 
   function sleep(ms) {
@@ -343,9 +379,7 @@
         if (liveItems[j].label && liveItems[j].label === target.label) return liveItems[j];
       }
     }
-    if (Number.isInteger(target.index) && target.index >= 0 && target.index < liveItems.length) {
-      return liveItems[target.index];
-    }
+    // Never fall back to unstable DOM index because "recently used" shifts order.
     return null;
   }
 
@@ -866,9 +900,9 @@
     var searchInp = panelEl.querySelector('#dwd-ir-search');
     if (searchInp) searchInp.value = '';
     syncAddedReactions(state.pickerEl);
-    var valid = new Set(state.items.map(function (it) { return it.key; }));
     if (state.remember) {
-      state.selectedKeys = loadSavedKeys().filter(function (k) { return valid.has(k); });
+      // Preserve full immutable saved order even if the picker is temporarily collapsed/partial.
+      state.selectedKeys = loadSavedKeys().slice();
     } else {
       // Default OFF: always start clean at 0 when reopening the panel.
       state.selectedKeys = [];
@@ -916,7 +950,7 @@
   async function startBatch(explicitKeys, mode) {
     if (state.running) return;
     var actionLabel = mode === 'remove' ? '取消' : '添加';
-    var keyList = Array.isArray(explicitKeys) ? explicitKeys : state.selectedKeys;
+    var keyList = (Array.isArray(explicitKeys) ? explicitKeys : state.selectedKeys).slice();
     // Snapshot chosen items (including their live React onClick closures) before any menu dismissal.
     var chosen = keyList
       .map(function (k) { return state.items.find(function (it) { return it.key === k; }); })
@@ -1100,6 +1134,9 @@
     matchEmojiItem: matchEmojiItem,
     extractAddedReactions: extractAddedReactions,
     extractAddedReactionsInfo: extractAddedReactionsInfo,
+    normalizeSavedKeys: normalizeSavedKeys,
+    loadSavedKeys: loadSavedKeys,
+    saveSelectedKeys: saveSelectedKeys,
     normalizeReactionName: normalizeReactionName,
     isEmojiText: isEmojiText,
     openPanel: openPanel,

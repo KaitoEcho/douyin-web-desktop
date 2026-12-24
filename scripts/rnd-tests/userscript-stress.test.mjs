@@ -412,15 +412,17 @@ test('stress: 26-im-batch-react recognizes image and Unicode emoji items and mat
   assert.equal(items.length, 2);
   assert.equal(items[0].key, 'title:[流泪]');
   assert.equal(api.matchEmojiItem(items, { key: 'title:[微笑]', label: '[微笑]', index: 1 }).label, '[微笑]');
-  assert.equal(api.matchEmojiItem(items, { key: 'img:missing', label: '', index: 0 }).key, 'title:[流泪]');
+  // Missing key must NOT fall back to unstable DOM index.
+  assert.equal(api.matchEmojiItem(items, { key: 'img:missing', label: '', index: 0 }), null);
 
   const addedInfo = api.extractAddedReactionsInfo({
     property: {
-      'se:[流泪]': [{ userId: '100', status: 1 }],
-      'e:[微笑]': [{ userId: '100', status: 1 }],
-      'se:[别人点的]': [{ userId: '200', status: 1 }],
-      'se:[已删]': [{ userId: '100', status: 0 }],
-      'e:angry': [{ userId: '100', status: 1 }],
+      'se:[流泪]': [{ userId: '100', status: 1, deleted: 0 }],
+      'e:[微笑]': [{ userId: '100', status: 2, deleted: 0 }],
+      'se:[别人点的]': [{ userId: '200', status: 2, deleted: 0 }],
+      'se:[已删status0]': [{ userId: '100', status: 0, deleted: 0 }],
+      'se:[已删flag]': [{ userId: '100', status: 2, deleted: 1 }],
+      'e:angry': [{ userId: '100', status: 2, deleted: 0 }],
       'e:[空]': []
     }
   }, '100');
@@ -429,8 +431,14 @@ test('stress: 26-im-batch-react recognizes image and Unicode emoji items and mat
   assert.equal(addedInfo.keys.has('title:[微笑]'), true);
   assert.equal(addedInfo.keys.has('title:[angry]'), true);
   assert.equal(addedInfo.keys.has('title:[别人点的]'), false);
-  assert.equal(addedInfo.keys.has('title:[已删]'), false);
+  assert.equal(addedInfo.keys.has('title:[已删status0]'), false);
+  assert.equal(addedInfo.keys.has('title:[已删flag]'), false);
   assert.equal(addedInfo.keys.has('title:[空]'), false);
+
+  assert.deepEqual(
+    Array.from(api.normalizeSavedKeys(['title:[A]', 'title:[B]', 'title:[A]', '', 123, 'title:[C]'])),
+    ['title:[A]', 'title:[B]', 'title:[C]']
+  );
 });
 
 test('stress: /chat shell stays visible in browse+compact mode while chat lightbox still triggers overlay', () => {
