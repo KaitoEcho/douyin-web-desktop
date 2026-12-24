@@ -12,9 +12,11 @@ $ExeSrc = Join-Path $Root 'src-launcher\target\release\douyin-launch.exe'
 $DistBase = Join-Path $Root 'dist'
 $PkgDir = Join-Path $DistBase 'Douyin-Web-Desktop-Portable'
 $ZipPath = Join-Path $DistBase 'Douyin-Web-Desktop-Portable.zip'
+$FolderZipPath = Join-Path $DistBase 'Douyin-Web-Desktop-Portable-Folder.zip'
 
 if (Test-Path $PkgDir) { Remove-Item $PkgDir -Recurse -Force }
 if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
+if (Test-Path $FolderZipPath) { Remove-Item $FolderZipPath -Force }
 
 Write-Host '[2/4] Assembling portable directory...'
 New-Item -ItemType Directory -Force -Path (Join-Path $PkgDir 'app\userscripts') | Out-Null
@@ -28,9 +30,9 @@ Copy-Item (Join-Path $Root 'LICENSE'),(Join-Path $Root 'LICENSES.md'),(Join-Path
 Copy-Item (Join-Path $Root 'licenses\GPL-3.0.txt') (Join-Path $PkgDir 'licenses\GPL-3.0.txt')
 
 @"
-Douyin Web Desktop v2.9.6 便携包
+Douyin Web Desktop v2.9.7 便携包
 ==============================
-1. 解压后会得到一个 DouyinWebDesktop 文件夹（支持中文和空格路径），进入后双击 DouyinLaunch.exe 即可使用。
+1. 手动下载建议解压 Douyin-Web-Desktop-Portable-Folder.zip（单层文件夹 DouyinWebDesktop/），进入后双击 DouyinLaunch.exe 即可使用；Douyin-Web-Desktop-Portable.zip 为自动更新专用平铺包。
 2. 登录态、下载偏好与日志默认保存在 %LOCALAPPDATA%\DouyinWebDesktop，升级程序不丢登录。
 3. 如需将所有数据保存在便携包同目录（如 U 盘），请在 DouyinLaunch.exe 同级新建一个名为 data 的空文件夹。
 4. 快捷键：
@@ -42,20 +44,32 @@ Douyin Web Desktop v2.9.6 便携包
 7. 本程序为非官方第三方工具，与抖音、字节跳动及其关联公司无任何关联。使用前请阅读 DISCLAIMER.md；第三方许可证见 LICENSES.md 与 licenses/GPL-3.0.txt。
 "@ | Set-Content -Path (Join-Path $PkgDir '使用说明.txt') -Encoding UTF8
 
-Write-Host '[3/4] Creating zip archive...'
-$TopDir = 'DouyinWebDesktop'
+Write-Host '[3/4] Creating zip archives (flat for auto-update + single-folder for manual)...'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+$ZipFiles = Get-ChildItem -LiteralPath $PkgDir -Recurse -File | Sort-Object FullName
+
+# Flat archive (backwards-compatible with legacy auto-updaters)
 $Zip = [System.IO.Compression.ZipFile]::Open($ZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
 try {
-  $ZipFiles = Get-ChildItem -LiteralPath $PkgDir -Recurse -File | Sort-Object FullName
   foreach ($File in $ZipFiles) {
     $RelPath = $File.FullName.Substring($PkgDir.Length + 1).Replace('\', '/')
-    $EntryName = "$TopDir/$RelPath"
-    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($Zip, $File.FullName, $EntryName, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($Zip, $File.FullName, $RelPath, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
   }
 } finally {
   $Zip.Dispose()
+}
+
+# Single top-level folder archive (clean manual extraction)
+$TopDir = 'DouyinWebDesktop'
+$FolderZip = [System.IO.Compression.ZipFile]::Open($FolderZipPath, [System.IO.Compression.ZipArchiveMode]::Create)
+try {
+  foreach ($File in $ZipFiles) {
+    $RelPath = $File.FullName.Substring($PkgDir.Length + 1).Replace('\', '/')
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($FolderZip, $File.FullName, "$TopDir/$RelPath", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+  }
+} finally {
+  $FolderZip.Dispose()
 }
 
 if ($env:DWD_SIGNING_KEY) {
@@ -70,7 +84,7 @@ Write-Host '[4/4] Generating SHA256 manifest...'
 $ShaOut = Join-Path $Root 'releases\PACKAGE_SHA256.txt'
 New-Item -ItemType Directory -Force -Path (Split-Path $ShaOut) | Out-Null
 $Items = Get-ChildItem -Path $PkgDir -Recurse -File | Sort-Object FullName
-$Lines = @("# Douyin Web Desktop v2.9.6 Portable SHA256")
+$Lines = @("# Douyin Web Desktop v2.9.7 Portable SHA256")
 foreach ($it in $Items) {
   $h = (Get-FileHash $it.FullName -Algorithm SHA256).Hash.ToLower()
   $rel = $it.FullName.Substring($PkgDir.Length + 1).Replace('\', '/')
@@ -78,7 +92,10 @@ foreach ($it in $Items) {
 }
 $zipHash = (Get-FileHash $ZipPath -Algorithm SHA256).Hash.ToLower()
 $Lines += "$zipHash  Douyin-Web-Desktop-Portable.zip"
+$folderZipHash = (Get-FileHash $FolderZipPath -Algorithm SHA256).Hash.ToLower()
+$Lines += "$folderZipHash  Douyin-Web-Desktop-Portable-Folder.zip"
 $Lines | Set-Content -Path $ShaOut -Encoding UTF8
 
 $ZipSizeMB = [math]::Round((Get-Item $ZipPath).Length / 1MB, 2)
-Write-Host "DONE: $ZipPath ($ZipSizeMB MB)"
+$FolderZipSizeMB = [math]::Round((Get-Item $FolderZipPath).Length / 1MB, 2)
+Write-Host "DONE: $ZipPath ($ZipSizeMB MB) + $FolderZipPath ($FolderZipSizeMB MB)"

@@ -29,6 +29,7 @@ $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $RepoName = 'KaitoEcho/douyin-web-desktop'
 $ZipName = 'Douyin-Web-Desktop-Portable.zip'
+$FolderZipName = 'Douyin-Web-Desktop-Portable-Folder.zip'
 $SigName = 'Douyin-Web-Desktop-Portable.zip.sig'
 $ManualUpdateNotice = @'
 【旧版用户手动更新提示】如果你在 v2.6.1 或更早版本看到“检测到未完成的更新，请重启程序后再试”：请完全退出客户端，删除安装目录里的 .dwd-update 文件夹（不要删 data），重新打开后点“立即更新”；也可以到 GitHub Releases 手动下载最新便携包覆盖程序文件。
@@ -187,6 +188,7 @@ if ($LASTEXITCODE -ne 0) { Fail "scripts/build-portable.ps1 failed" }
 
 $distDir = Join-Path $Root 'dist'
 $zipPath = Join-Path $distDir $ZipName
+$folderZipPath = Join-Path $distDir $FolderZipName
 $sigPath = Join-Path $distDir $SigName
 $pkgDir = Join-Path $distDir 'Douyin-Web-Desktop-Portable'
 if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { Fail "zip not produced: $zipPath" }
@@ -213,6 +215,8 @@ foreach ($line in $manifestLines) {
         if ($rel -eq $ZipName) {
             $file = $zipPath
             $hasZipLine = $true
+        } elseif ($rel -eq $FolderZipName) {
+            $file = $folderZipPath
         } else {
             $file = Join-Path $pkgDir $rel
         }
@@ -282,19 +286,20 @@ try {
     } else {
         $body = "Douyin Web Desktop v$version 正式版。"
     }
-    if (-not $body.StartsWith($ManualUpdateNotice)) {
-        $body = $ManualUpdateNotice + "`n`n" + $body
-    }
     $downloadBlock = "`n`n## 下载与校验`n`n" +
-        "- 便携包：``$ZipName``（$zipSize 字节）`n" +
-        "- 签名：``$SigName``（必须与便携包一起下载）`n" +
-        "- SHA256（zip）：``$zipHash```n"
+        "- 手动下载（单层目录 ``DouyinWebDesktop/``）：``$FolderZipName```n" +
+        "- 自动更新包（平铺兼容旧版）：``$ZipName``（$zipSize 字节）`n" +
+        "- 签名：``$SigName``（必须与自动更新包一起下载）`n" +
+        "- SHA256（自动更新 zip）：``$zipHash```n`n" +
+        $ManualUpdateNotice
     [System.IO.File]::WriteAllText($notesPath, $body + $downloadBlock, (New-Object System.Text.UTF8Encoding($false)))
 } catch {
     Fail "failed to prepare release notes: $($_.Exception.Message)"
 }
 
-$createProbe = Invoke-NativeSafe -FilePath 'gh' -Arguments @('release', 'create', "v$version", $zipPath, $sigPath, '-R', $RepoName, '--title', "Douyin Web Desktop v$version", '--notes-file', $notesPath, '--target', 'main', '--latest')
+$releaseAssets = @($zipPath, $sigPath)
+if (Test-Path -LiteralPath $folderZipPath -PathType Leaf) { $releaseAssets += $folderZipPath }
+$createProbe = Invoke-NativeSafe -FilePath 'gh' -Arguments (@('release', 'create', "v$version") + $releaseAssets + @('-R', $RepoName, '--title', "Douyin Web Desktop v$version", '--notes-file', $notesPath, '--target', 'main', '--latest'))
 $createExit = $createProbe.ExitCode
 $createOutput = $createProbe.Output.Trim()
 Remove-Item -LiteralPath $notesPath -Force -ErrorAction SilentlyContinue

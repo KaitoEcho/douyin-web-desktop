@@ -7,7 +7,7 @@
 
 Windows 下的抖音网页版桌面封装。基于 Rust + 系统 WebView2，单壳体约 3.2 MB，不捆绑 Chromium 或 Node.js。
 
-当前版本 **v2.9.6**。非抖音官方客户端，不修改服务端，不做账号接管或风控绕过；所有增强功能默认关闭，按需启用。
+当前版本 **v2.9.7**。非抖音官方客户端，不修改服务端，不做账号接管或风控绕过；所有增强功能默认关闭，按需启用。
 
 ## 为什么用它
 
@@ -19,8 +19,9 @@ Windows 下的抖音网页版桌面封装。基于 Rust + 系统 WebView2，单�
 
 ## 下载与运行
 
-1. 前往 [Releases](https://github.com/KaitoEcho/douyin-web-desktop/releases/latest) 下载 `Douyin-Web-Desktop-Portable.zip`。
+1. 前往 [Releases](https://github.com/KaitoEcho/douyin-web-desktop/releases/latest) 下载 `Douyin-Web-Desktop-Portable-Folder.zip`（推荐手动下载）。
 2. 完整解压后会得到单层文件夹 `DouyinWebDesktop/`（不要在压缩包内直接双击，也不要单独拖出 exe，也不要放进 `Program Files`），进入后即可看到 `DouyinLaunch.exe` 与同级 `app\userscripts`。
+   （`Douyin-Web-Desktop-Portable.zip` 为平铺结构，专供应用内自动更新兼容旧版客户端使用。）
 3. 运行 `DouyinLaunch.exe`，按页面提示扫码登录。需要系统已安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 默认自带）。
 
 说明：
