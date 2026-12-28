@@ -601,7 +601,12 @@
       return false;
     }
     function findRightDrawerOffset(vw, vh) {
-      var nodes = document.querySelectorAll('aside, [data-e2e="im-dialog"]');
+      var p = '';
+      try { p = String(window.location && window.location.pathname || ''); } catch (e) {}
+      // On /video/ and /note/ detail pages, the static related-video column is an <aside>;
+      // only shift the dock for an actual pop-out IM drawer ([data-e2e="im-dialog"]).
+      var sel = /^\/(video|note)(\/|$)/.test(p) ? '[data-e2e="im-dialog"]' : 'aside, [data-e2e="im-dialog"]';
+      var nodes = document.querySelectorAll(sel);
       var maxOffset = 0;
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i];
@@ -797,7 +802,10 @@
       } else if (modalBar) {
         placement = 'modal';
       } else {
-        hit = findNativeSwitchRect(vw, vh);
+        var detailPath = '';
+        try { detailPath = String(window.location && window.location.pathname || ''); } catch (e) {}
+        var isDetailRoute = /^\/(video|note)(\/|$)/.test(detailPath);
+        hit = isDetailRoute ? null : findNativeSwitchRect(vw, vh);
         if (hit) {
           placement = 'switch';
           var nativeRight = null;

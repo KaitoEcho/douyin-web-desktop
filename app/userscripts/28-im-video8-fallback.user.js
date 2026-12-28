@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         Douyin IM Type-8 Video Card Fallback
 // @version      1.0.0
-// @description  Render message-embedded covers and standard video links for type-8 IM video cards whose native detail hydration returns an empty body. No fetch/XHR hooks, no new floating buttons.
+// @description  Render message-embedded covers for type-8 IM video cards whose native detail hydration returns an empty body, without hijacking native card clicks. No fetch/XHR hooks, no new floating buttons.
 // @match        *://*.douyin.com/*
 // @run-at       document-idle
 // ==/UserScript==
@@ -23,7 +23,6 @@
   var started = false;
   var scheduleTimer = 0;
   var docObserver = null;
-  var clickBound = false;
   var containerStates = typeof WeakMap === 'function' ? new WeakMap() : null;
   var failedContainers = typeof WeakMap === 'function' ? new WeakMap() : null;
 
@@ -345,29 +344,9 @@
     return applied;
   }
 
-  function onClickCapture(ev) {
-    if (!ev || (ev.button !== undefined && ev.button !== 0)) return;
-    var target = ev.target;
-    if (!target || !target.closest) return;
-    var card = target.closest(CARD_SEL);
-    if (!card || !card.querySelector) return;
-    var cover = card.querySelector(COVER_SEL + '[' + ATTR + '="' + ATTR_COVER + '"]');
-    if (!cover) return;
-    // Do not hijack inner interactive controls (<button>, <a>) inside the card;
-    // keep cover and play-icon clicks (which are <div>s) handled by the fallback.
-    var innerCtrl = target.closest('button, a');
-    if (innerCtrl && innerCtrl !== card && innerCtrl !== cover && innerCtrl.closest && innerCtrl.closest(CARD_SEL) === card) return;
-    var st = containerStates ? containerStates.get(cover) : null;
-    if (!st || !st.active) return;
-    if (hasNativeCover(cover, st.img)) {
-      cleanupFallback(cover);
-      return;
-    }
-    ev.preventDefault();
-    ev.stopPropagation();
-    if (ev.stopImmediatePropagation) ev.stopImmediatePropagation();
-    try { window.open(st.videoUrl, '_blank', 'noopener'); } catch (e) {}
-  }
+  // Native clicks on type-8 cards open Douyin's immersive modal player while keeping the right IM drawer.
+  // Never hijack clicks with window.open('/video/...') which would navigate away from /chat.
+  function onClickCapture() {}
 
   function scheduleScan(delay) {
     if (!started || scheduleTimer) return;
@@ -384,10 +363,6 @@
   function start() {
     if (started) return;
     started = true;
-    if (!clickBound && document.addEventListener) {
-      document.addEventListener('click', onClickCapture, true);
-      clickBound = true;
-    }
     scheduleScan(0);
     if (window.MutationObserver && document.documentElement) {
       try {
@@ -406,10 +381,6 @@
     started = false;
     if (scheduleTimer) { clearTimeout(scheduleTimer); scheduleTimer = 0; }
     if (docObserver) { try { docObserver.disconnect(); } catch (e) {} docObserver = null; }
-    if (clickBound && document.removeEventListener) {
-      document.removeEventListener('click', onClickCapture, true);
-      clickBound = false;
-    }
     var marked = document.querySelectorAll ? document.querySelectorAll('[' + ATTR + '="' + ATTR_COVER + '"]') : [];
     for (var i = 0; i < marked.length; i++) cleanupFallback(marked[i]);
     containerStates = typeof WeakMap === 'function' ? new WeakMap() : null;

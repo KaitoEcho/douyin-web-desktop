@@ -326,53 +326,16 @@ test('28-im-video8-fallback: scanCards reads React Fiber, handles type 7/168 and
   assert.equal(doc.created.filter((i) => i.getAttribute(ATTR) === 'img' && i.parentNode === good.cover).length, 0);
 });
 
-test('28-im-video8-fallback: capture click opens the standard video URL only for an actively marked degraded type-8 card', () => {
+test('28-im-video8-fallback: does not hijack clicks on degraded type-8 cards (preserves native immersive modal)', () => {
   const { api, doc, opened } = loadFallback(() => 'load');
   const raw = type8();
-  const { cover, card, play } = makeCard(doc, raw);
-  const ev = () => ({ button: 0, target: play, defaultPrevented: false, stopped: false, immediate: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, stopImmediatePropagation() { this.immediate = true; } });
-
-  // Before fallback: not marked, so the handler does nothing.
-  const untouched = ev();
-  api.onClickCapture(untouched);
+  const { cover, play } = makeCard(doc, raw);
+  assert.equal(api.processContainer(cover, raw, true), true);
+  // No capture-phase click listener registered, and calling onClickCapture does not navigate to /video/.
+  assert.equal(doc.listeners.filter((l) => l.type === 'click').length, 0);
+  const ev = { button: 0, target: play, defaultPrevented: false, stopped: false, immediate: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, stopImmediatePropagation() { this.immediate = true; } };
+  api.onClickCapture(ev);
   assert.equal(opened.length, 0);
-  assert.equal(untouched.defaultPrevented, false);
-
-  assert.equal(api.processContainer(cover, raw, true), true);
-  const blocked = ev();
-  api.onClickCapture(blocked);
-  assert.deepEqual(opened, [['https://www.douyin.com/video/7723903637449215282', '_blank', 'noopener']]);
-  assert.equal(blocked.defaultPrevented, true);
-  assert.equal(blocked.stopped, true);
-  assert.equal(blocked.immediate, true);
-  assert.equal(blocked.target, play);
-
-  // After native cover recovers and cleanup has run, interception is off again.
-  const native = doc.createElement('img');
-  native.setAttribute('data-native-cover', '1');
-  cover.appendChild(native);
-  assert.equal(api.processContainer(cover, raw, true), false);
-  assert.equal(cover.getAttribute(ATTR), null);
-  const afterRecovery = ev();
-  api.onClickCapture(afterRecovery);
-  assert.equal(opened.length, 1);
-  assert.equal(afterRecovery.defaultPrevented, false);
-});
-
-test('28-im-video8-fallback: capture click ignores inner <button>/<a> controls inside card', () => {
-  const { api, doc, opened } = loadFallback(() => 'load');
-  const raw = type8();
-  const { cover, card } = makeCard(doc, raw);
-  const innerBtn = doc.createElement('button');
-  const innerLink = doc.createElement('a');
-  card.appendChild(innerBtn);
-  card.appendChild(innerLink);
-  assert.equal(api.processContainer(cover, raw, true), true);
-
-  for (const target of [innerBtn, innerLink]) {
-    const e = { button: 0, target, defaultPrevented: false, stopped: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; } };
-    api.onClickCapture(e);
-    assert.equal(e.defaultPrevented, false);
-    assert.equal(opened.length, 0);
-  }
+  assert.equal(ev.defaultPrevented, false);
+  assert.equal(ev.stopped, false);
 });
