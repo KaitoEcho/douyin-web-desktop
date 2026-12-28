@@ -16,9 +16,15 @@
   var PANEL_ID = 'dwd-imexp-panel';
   var MIN_SCROLL_THROTTLE_MS = 80;
   var WAIT_GROW_TIMEOUT_MS = 950;
+  var HISTORY_STEP_RATIO = 0.75;
+  var HEIGHT_GROW_EPS_PX = 4;
+  var BOUNDARY_TOLERANCE_PX = 2;
   var UI_THROTTLE_MS = 160;
   var MAX_NO_NEW = 5;
-  var MAX_PAGES = 400;
+  var MAX_ZERO_ADDED_STREAK = 15;
+  var SAMPLE_EVERY_PAGES = 100;
+  var MAX_TRAJECTORY_SAMPLES = 25;
+  var MAX_PAGES = 2000;
   var LAST_EXPORT_PREFIX = 'dwd_imexp_last_';
   var PREFS_KEY = 'dwd_imexp_prefs_v1';
 
@@ -99,6 +105,7 @@
     savedScrollEl: null,
     savedScrollTop: 0,
     savedScrollHeight: 0,
+    lastRun: null,         // { termination, pages, collected, elapsedMs, avgMsPerPage, stepRatio }
     statusText: '就绪',
     progressPct: 0
   };
@@ -447,22 +454,24 @@
     return arr;
   }
 
-  function shouldEarlyStop(collectedMap, opts) {
-    if (!opts) return false;
+  function getEarlyStopReason(collectedMap, opts) {
+    if (!opts) return '';
     var mode = opts.mode || 'all';
-    if (opts.incremental && opts.lastExportedId && collectedMap.has(opts.lastExportedId)) return true;
-    if (mode === 'all') return false;
+    if (opts.incremental && opts.lastExportedId && collectedMap.has(opts.lastExportedId)) return 'incremental_reached';
+    if (mode === 'all') return '';
     var oldestTs = Infinity;
     collectedMap.forEach(function (m) {
       if (m.ts && m.ts < oldestTs) oldestTs = m.ts;
     });
-    if (mode === 'range' && opts.startMs > 0 && oldestTs < opts.startMs) return true;
+    if (mode === 'range' && opts.startMs > 0 && oldestTs < opts.startMs) return 'range_reached';
     if (mode === 'anchors' && opts.anchorA && opts.anchorB) {
-      if (collectedMap.has(opts.anchorA.id) && collectedMap.has(opts.anchorB.id)) return true;
-      var minAnchorTs = Math.min(opts.anchorA.ts || Infinity, opts.anchorB.ts || Infinity);
-      if (Number.isFinite(minAnchorTs) && oldestTs < minAnchorTs) return true;
+      if (collectedMap.has(opts.anchorA.id) && collectedMap.has(opts.anchorB.id)) return 'anchors_found';
     }
-    return false;
+    return '';
+  }
+
+  function shouldEarlyStop(collectedMap, opts) {
+    return !!getEarlyStopReason(collectedMap, opts);
   }
 
   function formatReactionsList(reactions) {
@@ -492,13 +501,15 @@
         exportedAt: new Date().toISOString(),
         peer: peer,
         conversationId: meta.convId || '',
+        termination: meta.termination || '',
         count: arr.length,
         messages: arr
       }, null, 2);
     }
     var out = [];
     if (format === 'txt') {
-      out.push('=== 抖音私信导出：' + peer + '（' + arr.length + ' 条）===', '');
+      out.push('=== 抖音私信导出：' + peer + '（' + arr.length + ' 条）===' +
+        (meta.termination ? ' [终止原因：' + meta.termination + ']' : ''), '');
       for (var i = 0; i < arr.length; i++) {
         var m = arr[i];
         var rxTxt = formatReactionsList(m.reactions);
@@ -519,6 +530,7 @@
         '.rx{font-size:11px;color:#a9b0c2;margin-top:4px;}</style></head><body><div class="wrap">',
         '<h1>' + escapeHtml('抖音私信：' + peer + '（' + arr.length + ' 条）') + '</h1>'
       );
+      if (meta.termination) out.push('<div class="meta">' + escapeHtml('终止原因：' + meta.termination) + '</div>');
       for (var h = 0; h < arr.length; h++) {
         var hm = arr[h];
         var rxH = formatReactionsList(hm.reactions);
@@ -533,7 +545,8 @@
       return out.join('\n');
     }
     // Default: Markdown grouped by date
-    out.push('# 抖音私信：' + peer, '', '> 共 ' + arr.length + ' 条消息', '');
+    out.push('# 抖音私信：' + peer, '', '> 共 ' + arr.length + ' 条消息' +
+      (meta.termination ? (' · 终止原因：' + meta.termination) : ''), '');
     var curDate = '';
     for (var j = 0; j < arr.length; j++) {
       var item = arr[j];
@@ -672,6 +685,7 @@
       state.lastMsgCtx = null;
       state.collected = [];
       state.filtered = [];
+      state.lastRun = null;
     }
   }
 
@@ -695,58 +709,93 @@
     try { return getComputedStyle(el).flexDirection === 'column-reverse'; } catch (e) { return false; }
   }
 
-  function scrollToOldest(el, isRev) {
-    if (!el) return;
-    el.scrollTop = isRev ? -(el.scrollHeight - el.clientHeight) : 0;
-    try { el.dispatchEvent(new Event('scroll', { bubbles: false })); } catch (e) {}
+  function historyBoundary(el, isRev) {
+    return isRev ? -Math.max(0, el.scrollHeight - el.clientHeight) : 0;
   }
 
-  function waitForScrollGrowth(scrollEl, prevH, timeoutMs) {
+  function atHistoryBoundary(el, isRev) {
+    return Math.abs(el.scrollTop - historyBoundary(el, isRev)) <= BOUNDARY_TOLERANCE_PX;
+  }
+
+  function scrollTowardHistory(el, isRev) {
+    var step = Math.max(1, Math.floor(el.clientHeight * HISTORY_STEP_RATIO));
+    var boundary = historyBoundary(el, isRev);
+    var before = el.scrollTop;
+    el.scrollTop = isRev ? Math.max(boundary, before - step) : Math.max(0, before - step);
+    try { el.dispatchEvent(new Event('scroll', { bubbles: false })); } catch (e) {}
+    return { before: before, after: el.scrollTop, step: step, moved: Math.abs(el.scrollTop - before) };
+  }
+
+  // Wait only while the scroll actually moved. A round that cannot move (and is not
+  // waiting on lazy history at the boundary) resolves immediately instead of burning a fixed timeout.
+  function waitForScrollGrowth(scrollEl, prevH, timeoutMs, prevTop, atBoundary, movedPx) {
     return new Promise(function (resolve) {
       var t0 = Date.now();
-      var done = false;
+      var lastChange = t0;
+      var lastH = prevH;
+      var startTop = scrollEl ? scrollEl.scrollTop : prevTop;
+      var lastTop = startTop;
+      var initialMove = typeof movedPx === 'number' ? movedPx : Math.abs(startTop - prevTop);
+      var heightChanged = false;
+      var heightGrew = false;
+      var changed = false;
+      var moved = initialMove;
       var obs = null;
       var timer = 0;
-      var throttleTimer = 0;
-      function cleanup() {
-        if (obs) { try { obs.disconnect(); } catch (e) {} obs = null; }
-        if (timer) { clearInterval(timer); timer = 0; }
-        if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = 0; }
-        if (activeAbortWait === abortNow) activeAbortWait = null;
-      }
-      function abortNow() {
+      var done = false;
+      function finish() {
         if (done) return;
         done = true;
-        cleanup();
-        resolve(false);
+        if (obs) obs.disconnect();
+        if (timer) clearInterval(timer);
+        if (activeAbortWait === finish) activeAbortWait = null;
+        resolve({ heightChanged: heightChanged, heightGrew: heightGrew, moved: moved, changed: changed });
       }
-      function finish(grew) {
-        if (done) return;
-        done = true;
-        cleanup();
-        var remain = Math.max(0, (state.scrollThrottleMs || MIN_SCROLL_THROTTLE_MS) - (Date.now() - t0));
-        if (remain > 0 && !state.cancel) {
-          throttleTimer = setTimeout(function () { throttleTimer = 0; resolve(grew); }, remain);
-        } else {
-          resolve(grew);
+      function check() {
+        if (state.cancel || !scrollEl || !scrollEl.isConnected) { finish(); return; }
+        var h = scrollEl.scrollHeight;
+        var top = scrollEl.scrollTop;
+        var now = Date.now();
+        if (h !== lastH) {
+          heightChanged = true;
+          changed = true;
+          lastChange = now;
+          lastH = h;
         }
+        heightGrew = h > prevH + HEIGHT_GROW_EPS_PX;
+        if (Math.abs(top - lastTop) > 0.5) {
+          changed = true;
+          lastChange = now;
+          lastTop = top;
+        }
+        if (Math.abs(top - startTop) > 0.5) moved = Math.max(moved, Math.abs(top - startTop));
+        var quietMs = state.scrollThrottleMs || MIN_SCROLL_THROTTLE_MS;
+        if (now - t0 >= timeoutMs || ((!atBoundary || changed) && now - lastChange >= quietMs && now - t0 >= quietMs)) finish();
       }
-      activeAbortWait = abortNow;
+      // No observable scroll and no lazy-load zone: nothing to wait for.
+      if (!atBoundary && initialMove <= 0.5) { finish(); return; }
+      activeAbortWait = finish;
       if (window.MutationObserver && scrollEl) {
         try {
           obs = new MutationObserver(function () {
-            if (state.cancel) { abortNow(); return; }
-            if (scrollEl.scrollHeight > prevH + 4) finish(true);
+            changed = true;
+            lastChange = Date.now();
+            check();
           });
-          obs.observe(scrollEl, { childList: true });
+          obs.observe(scrollEl, { childList: true, subtree: true });
         } catch (e) {}
       }
-      timer = setInterval(function () {
-        if (state.cancel || !scrollEl || !scrollEl.isConnected) { abortNow(); return; }
-        if (scrollEl.scrollHeight > prevH + 4) { finish(true); return; }
-        if (Date.now() - t0 >= timeoutMs) finish(false);
-      }, 30);
+      timer = setInterval(check, 16);
     });
+  }
+
+  function classifyRunTermination(info) {
+    info = info || {};
+    if (info.cancel) return 'cancelled';
+    if (info.earlyStop) return info.earlyStopReason || 'anchors_found';
+    if (info.noNewCount >= MAX_NO_NEW || info.zeroAddedStreak >= MAX_ZERO_ADDED_STREAK) return 'reached_boundary';
+    if (info.page >= MAX_PAGES) return 'hit_max_pages';
+    return 'error';
   }
 
   function isLoadingHistory(scrollEl) {
@@ -768,15 +817,19 @@
     var nodes = root.querySelectorAll('div');
     for (var i = 0; i < nodes.length; i++) {
       var node = nodes[i];
-      if (parsedNodes && parsedNodes.has(node)) continue;
       var raw = findFiberMessage(node);
       if (!raw) continue;
-      if (parsedNodes) parsedNodes.add(node);
       var rawId = getMsgId(raw);
-      if (rawId && seenIds && seenIds.has(rawId)) continue;
+      if (rawId && parsedNodes && parsedNodes.get(node) === rawId) continue;
+      if (rawId && seenIds && seenIds.has(rawId)) {
+        if (parsedNodes) parsedNodes.set(node, rawId);
+        continue;
+      }
       var norm = null;
       try { norm = normalizeMessage(raw, state.myUserId, state.peerName); } catch (e) { continue; }
       if (!norm) continue;
+      if (parsedNodes && parsedNodes.get(node) === norm.id) continue;
+      if (parsedNodes) parsedNodes.set(node, norm.id);
       if (seenIds) seenIds.add(norm.id);
       if (!map.has(norm.id)) {
         map.set(norm.id, norm);
@@ -817,10 +870,14 @@
     var dlBtn = panelEl.querySelector('#dwd-imexp-download');
     var cpBtn = panelEl.querySelector('#dwd-imexp-copy');
     var arr = state.filtered;
+    var runSummary = state.lastRun ? (
+      '\n终止原因：' + state.lastRun.termination + '（' + state.lastRun.pages + ' 轮 / ' +
+      (state.lastRun.elapsedMs / 1000).toFixed(2) + 's，平均 ' + state.lastRun.avgMsPerPage + 'ms/轮）'
+    ) : '';
     if (pv) {
       if (!arr.length) {
         pv.textContent = state.collected.length
-          ? '已采集 ' + state.collected.length + ' 条，当前筛选命中 0 条。'
+          ? '已采集 ' + state.collected.length + ' 条，当前筛选命中 0 条。' + runSummary
           : '尚未采集消息。点击「开始采集」拉取当前会话。';
       } else {
         var first = arr[0];
@@ -828,7 +885,7 @@
         pv.textContent = '命中 ' + arr.length + ' 条（总采集 ' + state.collected.length + ' 条）\n' +
           '时间：' + (first.timeText || '-') + ' ~ ' + (last.timeText || '-') + '\n' +
           '首条：' + first.text.slice(0, 32) + '\n' +
-          '末条：' + last.text.slice(0, 32);
+          '末条：' + last.text.slice(0, 32) + runSummary;
       }
     }
     if (dlBtn) dlBtn.disabled = !arr.length || state.running;
@@ -857,7 +914,7 @@
     if (!el || !el.isConnected) return;
     try {
       var deltaH = Math.max(0, el.scrollHeight - state.savedScrollHeight);
-      el.scrollTop = state.savedScrollTop + deltaH;
+      el.scrollTop = state.savedScrollTop + (isColumnReverse(el) ? 0 : deltaH);
     } catch (e) {}
   }
 
@@ -886,52 +943,120 @@
 
     state.running = true;
     state.cancel = false;
+    state.lastRun = null;
+    var runStart = Date.now();
     var map = new Map();
     var seenIds = new Set();
-    var parsedNodes = typeof WeakSet === 'function' ? new WeakSet() : null;
+    var parsedNodes = typeof WeakMap === 'function' ? new WeakMap() : null;
     var noNewCount = 0;
+    var zeroAddedStreak = 0;
+    var samples = [];
     var page = 0;
     var lastUiTs = 0;
+    var termination = '';
+    var boundaryRounds = 0;
+    var boundaryWaitMs = 0;
     setRunningUi(true);
 
     try {
-      collectVisibleMessages(map, seenIds, parsedNodes);
+      if (!scrollEl || !scrollEl.isConnected) throw new Error('找不到消息滚动列表');
+      var initialH = scrollEl.scrollHeight;
+      var initialTop = scrollEl.scrollTop;
+      scrollEl.scrollTop = isRev ? 0 : Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      try { scrollEl.dispatchEvent(new Event('scroll', { bubbles: false })); } catch (e) {}
+      await waitForScrollGrowth(scrollEl, initialH, 300, initialTop, false);
+      if (!state.cancel) collectVisibleMessages(map, seenIds, parsedNodes);
       updateStatus('已采集 ' + map.size + ' 条，正在检查历史记录…', 10);
 
       while (page < MAX_PAGES && !state.cancel) {
-        if (shouldEarlyStop(map, opts)) {
-          updateStatus('已命中止点条件，共采集 ' + map.size + ' 条（早停生效）', 100);
+        var stopReason = getEarlyStopReason(map, opts);
+        if (stopReason) {
+          termination = classifyRunTermination({ earlyStop: true, earlyStopReason: stopReason });
           break;
         }
-        if (!scrollEl || !scrollEl.isConnected) break;
+        if (!scrollEl.isConnected) { termination = 'error'; break; }
         var prevH = scrollEl.scrollHeight;
-        scrollToOldest(scrollEl, isRev);
-        var grew = await waitForScrollGrowth(scrollEl, prevH, WAIT_GROW_TIMEOUT_MS);
-        if (state.cancel) break;
-        if (isLoadingHistory(scrollEl)) {
-          updateStatus('等待历史消息加载…（已采集 ' + map.size + ' 条）', Math.min(90, 15 + page * 2));
-          await waitForScrollGrowth(scrollEl, scrollEl.scrollHeight, WAIT_GROW_TIMEOUT_MS);
-          continue;
-        }
+        var prevTop = scrollEl.scrollTop;
+        var scrollMove = scrollTowardHistory(scrollEl, isRev);
+        var atBoundary = atHistoryBoundary(scrollEl, isRev);
         var added = collectVisibleMessages(map, seenIds, parsedNodes);
+        var waitStart = Date.now();
+        var change = await waitForScrollGrowth(scrollEl, prevH, atBoundary ? WAIT_GROW_TIMEOUT_MS : 300, prevTop, atBoundary, scrollMove.moved);
+        if (state.cancel) break;
+        if (atBoundary) { boundaryRounds++; boundaryWaitMs += Date.now() - waitStart; }
+        added += collectVisibleMessages(map, seenIds, parsedNodes);
         page++;
-        if (added === 0 && !grew) noNewCount++;
+        var nowAtBoundary = atHistoryBoundary(scrollEl, isRev);
+        var loading = isLoadingHistory(scrollEl);
+        // Row recycling can shrink/re-render the list without new history. Only real growth
+        // (> HEIGHT_GROW_EPS_PX) resets the boundary counter; jitter no longer blocks early stop.
+        if (nowAtBoundary && added === 0 && !change.heightGrew && !loading) noNewCount++;
         else noNewCount = 0;
-        var now = Date.now();
-        if (now - lastUiTs >= UI_THROTTLE_MS || noNewCount >= MAX_NO_NEW) {
-          lastUiTs = now;
-          updateStatus('已采集 ' + map.size + ' 条（第 ' + page + ' 轮，无新增 ' + noNewCount + '/' + MAX_NO_NEW + '）', Math.min(95, 15 + page * 3));
+        // Independent stall guard: consecutive zero-added rounds at boundary or with no movement
+        // converge even if scrollHeight jitters by a few pixels.
+        if (added === 0 && (nowAtBoundary || scrollMove.moved <= 0.5) && !loading) zeroAddedStreak++;
+        else zeroAddedStreak = 0;
+        if (page % SAMPLE_EVERY_PAGES === 0 && samples.length < MAX_TRAJECTORY_SAMPLES) {
+          samples.push({ page: page, collected: map.size, scrollH: scrollEl.scrollHeight, scrollTop: scrollEl.scrollTop });
         }
-        if (noNewCount >= MAX_NO_NEW) break;
+        var now = Date.now();
+        if (now - lastUiTs >= UI_THROTTLE_MS || noNewCount >= MAX_NO_NEW || zeroAddedStreak >= MAX_ZERO_ADDED_STREAK) {
+          lastUiTs = now;
+          updateStatus('已采集 ' + map.size + ' 条（第 ' + page + ' 轮，边界无新增 ' + noNewCount + '/' + MAX_NO_NEW + '）', Math.min(95, 15 + page * 3));
+        }
+        if (noNewCount >= MAX_NO_NEW || zeroAddedStreak >= MAX_ZERO_ADDED_STREAK) break;
       }
 
-      if (state.cancel) updateStatus('已取消，保留已采集 ' + map.size + ' 条', 100);
-      else if (noNewCount >= MAX_NO_NEW) updateStatus('采集完成（已触顶），共 ' + map.size + ' 条', 100);
+      if (!termination) {
+        termination = classifyRunTermination({ cancel: state.cancel, noNewCount: noNewCount, zeroAddedStreak: zeroAddedStreak, page: page });
+      }
+      if (termination === 'cancelled') updateStatus('已取消（终止原因：cancelled），保留已采集 ' + map.size + ' 条', 100);
+      else if (termination === 'anchors_found' || termination === 'range_reached' || termination === 'incremental_reached') {
+        updateStatus('已命中止点条件（终止原因：' + termination + '），共采集 ' + map.size + ' 条', 100);
+      }
+      else if (termination === 'reached_boundary') updateStatus('采集完成（已到历史边界，终止原因：reached_boundary），共 ' + map.size + ' 条', 100);
+      else if (termination === 'hit_max_pages') updateStatus('已达到采集轮数上限（终止原因：hit_max_pages），可能仍有历史消息，共 ' + map.size + ' 条', 100);
+      else updateStatus('采集异常（终止原因：error），已保留采集 ' + map.size + ' 条', 100);
       state.collected = dedupeAndSort(Array.from(map.values()));
     } catch (err) {
+      termination = 'error';
       updateStatus('采集异常：' + (err && err.message ? err.message : '未知错误'), 100);
       state.collected = dedupeAndSort(Array.from(map.values()));
     } finally {
+      var elapsedMs = Date.now() - runStart;
+      var oldestTs = 0;
+      var newestTs = 0;
+      for (var ti = 0; ti < state.collected.length; ti++) {
+        var mts = state.collected[ti].ts;
+        if (!mts) continue;
+        if (!oldestTs || mts < oldestTs) oldestTs = mts;
+        if (mts > newestTs) newestTs = mts;
+      }
+      state.lastRun = {
+        termination: termination || 'error',
+        pages: page,
+        collected: state.collected.length,
+        elapsedMs: elapsedMs,
+        avgMsPerPage: page ? Math.round(elapsedMs / page) : 0,
+        stepRatio: HISTORY_STEP_RATIO,
+        boundaryRounds: boundaryRounds,
+        boundaryWaitMs: boundaryWaitMs,
+        zeroAddedStreak: zeroAddedStreak,
+        oldestTs: oldestTs,
+        newestTs: newestTs,
+        samples: samples
+      };
+      try {
+        if (typeof console !== 'undefined') {
+          var runMsg = '[DWD-IMEXP] 采集结束 ' + JSON.stringify(state.lastRun);
+          // Incomplete / abnormal runs use console.error so the launcher's log bridge persists them too.
+          if (state.lastRun.termination === 'hit_max_pages' || state.lastRun.termination === 'error') {
+            if (console.error) console.error(runMsg);
+          } else if (console.info) {
+            console.info(runMsg);
+          }
+        }
+      } catch (e) {}
       activeAbortWait = null;
       state.running = false;
       setRunningUi(false);
@@ -948,7 +1073,11 @@
     var mime = state.format === 'html' ? 'text/html;charset=utf-8'
       : (state.format === 'json' ? 'application/json;charset=utf-8'
         : (state.format === 'txt' ? 'text/plain;charset=utf-8' : 'text/markdown;charset=utf-8'));
-    var text = serializeMessages(arr, state.format, { peerName: state.peerName, convId: state.convId });
+    var text = serializeMessages(arr, state.format, {
+      peerName: state.peerName,
+      convId: state.convId,
+      termination: state.lastRun ? state.lastRun.termination : ''
+    });
     var startTag = arr[0].ts ? formatDateKey(arr[0].ts) : 'all';
     var endTag = arr[arr.length - 1].ts ? formatDateKey(arr[arr.length - 1].ts) : 'now';
     var base = sanitizeFilename('douyin-chat-' + (state.peerName || 'unknown') + '-' + startTag + '_' + endTag, 'douyin-chat');
@@ -982,7 +1111,11 @@
       updateStatus('当前环境不支持剪贴板写入，请使用下载', 100);
       return;
     }
-    var text = serializeMessages(arr, state.format, { peerName: state.peerName, convId: state.convId });
+    var text = serializeMessages(arr, state.format, {
+      peerName: state.peerName,
+      convId: state.convId,
+      termination: state.lastRun ? state.lastRun.termination : ''
+    });
     navigator.clipboard.writeText(text).then(function () {
       updateStatus('已复制 ' + arr.length + ' 条到剪贴板', 100);
     }).catch(function () {
@@ -1224,6 +1357,13 @@
     serializeMessages: serializeMessages,
     detectContext: function () { detectContext(); return { peerName: state.peerName, convId: state.convId, myUserId: state.myUserId }; },
     getConfig: function () { return { format: state.format, scrollThrottleMs: state.scrollThrottleMs }; },
+    getLastRun: function () { return state.lastRun; },
+    historyBoundary: historyBoundary,
+    atHistoryBoundary: atHistoryBoundary,
+    scrollTowardHistory: scrollTowardHistory,
+    waitForScrollGrowth: waitForScrollGrowth,
+    classifyRunTermination: classifyRunTermination,
+    runCollect: runCollect,
     setConfig: function (patch) {
       if (!patch || typeof patch !== 'object') return;
       if (patch.format === 'md' || patch.format === 'txt' || patch.format === 'json' || patch.format === 'html') {

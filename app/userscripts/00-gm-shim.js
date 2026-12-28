@@ -141,7 +141,8 @@
     { f: '21-emoji-manager.js', label: '表情包管理' },
     { f: '25-favorites-archive.user.js', label: '喜欢/收藏本地归档（只读）' },
     { f: '26-im-batch-react.user.js', label: '私信批量表情回应' },
-    { f: '27-im-chat-export.user.js', label: '私信聊天记录导出' }
+    { f: '27-im-chat-export.user.js', label: '私信聊天记录导出' },
+    { f: '28-im-video8-fallback.user.js', label: '私信视频卡片兜底' }
   ];
 
   // Passive in-page Douyin /aweme/v1/web/ JSON capture (bounded LRU, zero active requests).

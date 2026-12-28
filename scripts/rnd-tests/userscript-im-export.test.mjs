@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const scriptPath = path.resolve(__dirname, '../../app/userscripts/27-im-chat-export.user.js');
 
-function loadExportApi() {
+function loadExportApi(overrides = {}) {
   const code = fs.readFileSync(scriptPath, 'utf8');
-  const doc = {
+  const doc = Object.assign({
     readyState: 'loading',
     documentElement: { appendChild() {} },
     head: { appendChild() {} },
@@ -21,8 +21,8 @@ function loadExportApi() {
     querySelectorAll: () => [],
     addEventListener() {},
     createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {}, appendChild() {}, querySelector: () => null, setAttribute() {} })
-  };
-  const window = {
+  }, overrides.document || {});
+  const window = Object.assign({
     top: null,
     self: null,
     document: doc,
@@ -32,10 +32,14 @@ function loadExportApi() {
     clearTimeout,
     setInterval: () => 0,
     clearInterval() {}
-  };
+  }, overrides.window || {});
   window.top = window;
   window.self = window;
-  const ctx = vm.createContext({ window, document: doc, localStorage: window.localStorage, setTimeout, clearTimeout, setInterval: window.setInterval, clearInterval: window.clearInterval, console, Date, Map, Set, Array, Object, Number, String, JSON, Math });
+  const ctx = vm.createContext({
+    window, document: doc, localStorage: window.localStorage, setTimeout, clearTimeout,
+    setInterval: window.setInterval, clearInterval: window.clearInterval, console, Date, Map, Set, Array, Object, Number, String, JSON, Math,
+    ...(overrides.globals || {})
+  });
   vm.runInContext(code, ctx);
   return window.__DWD_IM_EXPORT__;
 }
@@ -203,4 +207,173 @@ test('27-im-chat-export: resolveMyUserIdFromConv works regardless of UID numeric
   // Invalid or unmatched
   assert.equal(api.resolveMyUserIdFromConv('0:1:111:222', '999'), '');
   assert.equal(api.resolveMyUserIdFromConv('', '222'), '');
+});
+
+test('27-im-chat-export: history stepping advances 0.75 * clientHeight and keeps 25% overlap', () => {
+  const api = loadExportApi();
+  // column-reverse: scrollTop goes negative; 800px viewport, 10px overlap budget checks
+  const rev = { clientHeight: 800, scrollHeight: 10000, scrollTop: 0, dispatchEvent() {} };
+  const first = api.scrollTowardHistory(rev, true);
+  assert.equal(first.step, 600);
+  assert.equal(first.before, 0);
+  assert.equal(first.after, -600);
+  assert.equal(first.moved, 600);
+  assert.equal(rev.clientHeight - first.moved, 200); // 25% of viewport still overlaps previous screen
+  assert.equal(api.atHistoryBoundary(rev, true), false);
+
+  const second = api.scrollTowardHistory(rev, true);
+  assert.equal(second.before, -600);
+  assert.equal(second.after, -1200);
+  assert.equal(second.moved, 600);
+  assert.equal(rev.scrollTop, -1200);
+
+  // Near the oldest end the step clamps to the real boundary and reports the actual movement.
+  const revNearEnd = { clientHeight: 800, scrollHeight: 1000, scrollTop: 0, dispatchEvent() {} };
+  const clamp = api.scrollTowardHistory(revNearEnd, true);
+  assert.equal(clamp.after, -200);
+  assert.equal(clamp.moved, 200);
+  assert.equal(api.atHistoryBoundary(revNearEnd, true), true);
+  const stuck = api.scrollTowardHistory(revNearEnd, true);
+  assert.equal(stuck.moved, 0);
+  assert.equal(stuck.after, -200);
+
+  // normal flow: scrollTop decreases toward 0; boundary tolerance is +/-2px.
+  const normal = { clientHeight: 800, scrollHeight: 10000, scrollTop: 5000, dispatchEvent() {} };
+  const fwd = api.scrollTowardHistory(normal, false);
+  assert.equal(fwd.step, 600);
+  assert.equal(fwd.after, 4400);
+  assert.equal(fwd.moved, 600);
+  normal.scrollTop = 100;
+  const fwdClamp = api.scrollTowardHistory(normal, false);
+  assert.equal(fwdClamp.after, 0);
+  assert.equal(fwdClamp.moved, 100);
+  assert.equal(api.atHistoryBoundary(normal, false), true);
+  normal.scrollTop = 1.5;
+  assert.equal(api.atHistoryBoundary(normal, false), true);
+  normal.scrollTop = 3;
+  assert.equal(api.atHistoryBoundary(normal, false), false);
+});
+
+test('27-im-chat-export: scroll wait is compressed by real scrollTop movement and boundary growth', async () => {
+  // The default sandbox stubs setInterval so boot() cannot leak timers; this test needs real timers for the async wait.
+  const api = loadExportApi({ globals: { setInterval, clearInterval } });
+  api.setConfig({ scrollThrottleMs: 40 });
+
+  // No movement + not at boundary => no fixed timeout burn.
+  const idle = { clientHeight: 800, scrollHeight: 10000, scrollTop: -600, isConnected: true };
+  let t = Date.now();
+  const idleRes = await api.waitForScrollGrowth(idle, 10000, 300, -600, false, 0);
+  let elapsed = Date.now() - t;
+  assert.equal(idleRes.moved, 0);
+  assert.ok(elapsed < 35, `idle wait took ${elapsed}ms`);
+
+  // Real movement => settles after the configured quiet window, far below the 300ms cap.
+  const moving = { clientHeight: 800, scrollHeight: 10000, scrollTop: -600, isConnected: true };
+  t = Date.now();
+  const moveRes = await api.waitForScrollGrowth(moving, 10000, 300, 0, false, 600);
+  elapsed = Date.now() - t;
+  assert.equal(moveRes.moved, 600);
+  assert.ok(elapsed >= 35 && elapsed < 280, `moving wait took ${elapsed}ms`);
+
+  // At the boundary with no growth the lazy-load timeout is still honoured.
+  const boundary = { clientHeight: 800, scrollHeight: 1000, scrollTop: -200, isConnected: true };
+  t = Date.now();
+  const noGrow = await api.waitForScrollGrowth(boundary, 1000, 120, -200, true, 0);
+  elapsed = Date.now() - t;
+  assert.equal(noGrow.heightGrew, false);
+  assert.ok(elapsed >= 110, `boundary wait returned too early: ${elapsed}ms`);
+
+  // History arrives mid-wait: height growth (>4px) + scroll anchor movement finishes early.
+  const growing = { clientHeight: 800, scrollHeight: 1000, scrollTop: -200, isConnected: true };
+  const growthTimer = setTimeout(() => {
+    growing.scrollHeight = 1400;
+    growing.scrollTop = -600;
+  }, 30);
+  t = Date.now();
+  const grew = await api.waitForScrollGrowth(growing, 1000, 600, -200, true, 0);
+  elapsed = Date.now() - t;
+  clearTimeout(growthTimer);
+  assert.equal(grew.heightChanged, true);
+  assert.equal(grew.heightGrew, true);
+  assert.equal(grew.moved, 400);
+  assert.ok(elapsed < 450, `growth wait did not compress: ${elapsed}ms`);
+
+  // A shrink caused by row recycling is not treated as history growth.
+  const shrinking = { clientHeight: 800, scrollHeight: 1000, scrollTop: -200, isConnected: true };
+  const shrinkTimer = setTimeout(() => { shrinking.scrollHeight = 900; shrinking.scrollTop = -100; }, 20);
+  const shrank = await api.waitForScrollGrowth(shrinking, 1000, 200, -200, true, 0);
+  clearTimeout(shrinkTimer);
+  assert.equal(shrank.heightChanged, true);
+  assert.equal(shrank.heightGrew, false);
+});
+
+test('27-im-chat-export: classifyRunTermination reports all four normal stop reasons', () => {
+  const api = loadExportApi();
+  assert.equal(api.classifyRunTermination({ cancel: true, earlyStop: true, noNewCount: 5, page: 2000 }), 'cancelled');
+  assert.equal(api.classifyRunTermination({ earlyStop: true }), 'anchors_found');
+  assert.equal(api.classifyRunTermination({ earlyStop: true, earlyStopReason: 'range_reached' }), 'range_reached');
+  assert.equal(api.classifyRunTermination({ earlyStop: true, earlyStopReason: 'incremental_reached' }), 'incremental_reached');
+  assert.equal(api.classifyRunTermination({ noNewCount: 5, page: 10 }), 'reached_boundary');
+  assert.equal(api.classifyRunTermination({ zeroAddedStreak: 15, page: 10 }), 'reached_boundary');
+  assert.equal(api.classifyRunTermination({ noNewCount: 5, page: 2000 }), 'reached_boundary');
+  assert.equal(api.classifyRunTermination({ noNewCount: 2, page: 2000 }), 'hit_max_pages');
+  assert.equal(api.classifyRunTermination({ noNewCount: 0, page: 3 }), 'error');
+});
+
+test('27-im-chat-export: exported summaries include termination reason when available', () => {
+  const api = loadExportApi();
+  const sample = [
+    { id: '1', ts: Date.parse('2026-12-23T10:00:00Z'), timeText: '2026-12-23 18:00:00', isSelf: true, senderLabel: '我', kind: 'text', text: 'hi', reactions: [] }
+  ];
+  const meta = { peerName: '张三', convId: 'c1', termination: 'reached_boundary' };
+  assert.ok(api.serializeMessages(sample, 'md', meta).includes('终止原因：reached_boundary'));
+  assert.ok(api.serializeMessages(sample, 'txt', meta).includes('[终止原因：reached_boundary]'));
+  assert.ok(api.serializeMessages(sample, 'html', meta).includes('终止原因：reached_boundary'));
+  assert.equal(JSON.parse(api.serializeMessages(sample, 'json', meta)).termination, 'reached_boundary');
+  // Without meta.termination the output remains backward compatible (empty field / no line).
+  assert.equal(JSON.parse(api.serializeMessages(sample, 'json', { peerName: '张三' })).termination, '');
+  assert.ok(!api.serializeMessages(sample, 'md', { peerName: '张三' }).includes('终止原因'));
+});
+
+test('27-im-chat-export: runCollect stops at reached_boundary, logs reason, and exposes lastRun summary', async () => {
+  const scrollEl = {
+    clientHeight: 800, scrollHeight: 4000, scrollTop: 0, isConnected: true,
+    querySelectorAll: () => [], querySelector: () => null, dispatchEvent() {}
+  };
+  const wrapper = { querySelectorAll: () => [], querySelector: () => null };
+  const logs = [];
+  const api = loadExportApi({
+    document: {
+      querySelector(sel) {
+        if (sel === '.messageMessageListlist') return scrollEl;
+        if (sel === '.messageMessageListwrapper') return wrapper;
+        return null;
+      }
+    },
+    globals: {
+      setInterval, clearInterval,
+      getComputedStyle: () => ({ flexDirection: 'column-reverse' }),
+      console: { info: (...args) => logs.push(args.join(' ')), error() {}, warn() {}, log() {} }
+    }
+  });
+  api.setConfig({ scrollThrottleMs: 40 });
+  assert.equal(api.getLastRun(), null);
+  await api.runCollect();
+  const run = api.getLastRun();
+  assert.ok(run);
+  assert.equal(run.termination, 'reached_boundary');
+  assert.equal(run.pages, 10); // 5 full 600px steps + 200px clamp + 5 quiet boundary rounds
+  assert.equal(run.collected, 0);
+  assert.equal(run.stepRatio, 0.75);
+  assert.equal(run.boundaryRounds, 5);
+  assert.ok(run.boundaryWaitMs >= 900 * 5);
+  assert.ok(run.elapsedMs >= run.boundaryWaitMs);
+  assert.ok(run.avgMsPerPage > 0);
+  assert.equal(run.oldestTs, 0);
+  assert.equal(run.newestTs, 0);
+  assert.ok(Array.isArray(run.samples));
+  assert.equal(typeof run.zeroAddedStreak, 'number');
+  assert.ok(logs.some((l) => l.includes('[DWD-IMEXP]') && l.includes('reached_boundary')));
+  // Scroll position is restored after the run.
+  assert.equal(scrollEl.scrollTop, 0);
 });
