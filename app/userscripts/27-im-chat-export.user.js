@@ -463,7 +463,8 @@
     collectedMap.forEach(function (m) {
       if (m.ts && m.ts < oldestTs) oldestTs = m.ts;
     });
-    if (mode === 'range' && opts.startMs > 0 && oldestTs < opts.startMs) return 'range_reached';
+    var minStart = (opts.startMs && opts.endMs) ? Math.min(opts.startMs, opts.endMs) : opts.startMs;
+    if (mode === 'range' && minStart > 0 && oldestTs < minStart) return 'range_reached';
     if (mode === 'anchors' && opts.anchorA && opts.anchorB) {
       if (collectedMap.has(opts.anchorA.id) && collectedMap.has(opts.anchorB.id)) return 'anchors_found';
     }
@@ -793,7 +794,7 @@
     info = info || {};
     if (info.cancel) return 'cancelled';
     if (info.earlyStop) return info.earlyStopReason || 'anchors_found';
-    if (info.noNewCount >= MAX_NO_NEW || info.zeroAddedStreak >= MAX_ZERO_ADDED_STREAK) return 'reached_boundary';
+    if (info.noNewCount >= MAX_NO_NEW || info.zeroAddedStreak >= MAX_ZERO_ADDED_STREAK || info.loadingStallStreak >= MAX_ZERO_ADDED_STREAK) return 'reached_boundary';
     if (info.page >= MAX_PAGES) return 'hit_max_pages';
     return 'error';
   }
@@ -950,6 +951,8 @@
     var parsedNodes = typeof WeakMap === 'function' ? new WeakMap() : null;
     var noNewCount = 0;
     var zeroAddedStreak = 0;
+    var loadingStallStreak = 0;
+    var runConvId = state.convId;
     var samples = [];
     var page = 0;
     var lastUiTs = 0;
@@ -958,6 +961,18 @@
     var boundaryWaitMs = 0;
     setRunningUi(true);
 
+    function readLiveConvId() {
+      var wrap = document.querySelector('.messageMessageListwrapper');
+      if (!wrap) return '';
+      for (var f = getReactFiber(wrap), h = 0; f && h < 24; f = f.return, h++) {
+        var mp = f.memoizedProps;
+        if (mp && mp.curConversation && mp.curConversation.coreInfo && mp.curConversation.coreInfo.conversationId) {
+          return String(mp.curConversation.coreInfo.conversationId);
+        }
+      }
+      return '';
+    }
+
     try {
       if (!scrollEl || !scrollEl.isConnected) throw new Error('找不到消息滚动列表');
       var initialH = scrollEl.scrollHeight;
@@ -965,16 +980,21 @@
       scrollEl.scrollTop = isRev ? 0 : Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
       try { scrollEl.dispatchEvent(new Event('scroll', { bubbles: false })); } catch (e) {}
       await waitForScrollGrowth(scrollEl, initialH, 300, initialTop, false);
-      if (!state.cancel) collectVisibleMessages(map, seenIds, parsedNodes);
+      if (!scrollEl.isConnected) { termination = 'error'; }
+      if (!state.cancel && !termination) collectVisibleMessages(map, seenIds, parsedNodes);
       updateStatus('已采集 ' + map.size + ' 条，正在检查历史记录…', 10);
 
-      while (page < MAX_PAGES && !state.cancel) {
+      while (page < MAX_PAGES && !state.cancel && !termination) {
         var stopReason = getEarlyStopReason(map, opts);
         if (stopReason) {
           termination = classifyRunTermination({ earlyStop: true, earlyStopReason: stopReason });
           break;
         }
         if (!scrollEl.isConnected) { termination = 'error'; break; }
+        if (runConvId) {
+          var liveConvId = readLiveConvId();
+          if (liveConvId && liveConvId !== runConvId) { termination = 'error'; break; }
+        }
         var prevH = scrollEl.scrollHeight;
         var prevTop = scrollEl.scrollTop;
         var scrollMove = scrollTowardHistory(scrollEl, isRev);
@@ -983,6 +1003,7 @@
         var waitStart = Date.now();
         var change = await waitForScrollGrowth(scrollEl, prevH, atBoundary ? WAIT_GROW_TIMEOUT_MS : 300, prevTop, atBoundary, scrollMove.moved);
         if (state.cancel) break;
+        if (!scrollEl.isConnected) { termination = 'error'; break; }
         if (atBoundary) { boundaryRounds++; boundaryWaitMs += Date.now() - waitStart; }
         added += collectVisibleMessages(map, seenIds, parsedNodes);
         page++;
@@ -996,19 +1017,22 @@
         // converge even if scrollHeight jitters by a few pixels.
         if (added === 0 && (nowAtBoundary || scrollMove.moved <= 0.5) && !loading) zeroAddedStreak++;
         else zeroAddedStreak = 0;
+        // Independent guard against permanently stuck loading spinners inside message cards.
+        if (added === 0 && loading) loadingStallStreak++;
+        else loadingStallStreak = 0;
         if (page % SAMPLE_EVERY_PAGES === 0 && samples.length < MAX_TRAJECTORY_SAMPLES) {
           samples.push({ page: page, collected: map.size, scrollH: scrollEl.scrollHeight, scrollTop: scrollEl.scrollTop });
         }
         var now = Date.now();
-        if (now - lastUiTs >= UI_THROTTLE_MS || noNewCount >= MAX_NO_NEW || zeroAddedStreak >= MAX_ZERO_ADDED_STREAK) {
+        if (now - lastUiTs >= UI_THROTTLE_MS || noNewCount >= MAX_NO_NEW || zeroAddedStreak >= MAX_ZERO_ADDED_STREAK || loadingStallStreak >= MAX_ZERO_ADDED_STREAK) {
           lastUiTs = now;
           updateStatus('已采集 ' + map.size + ' 条（第 ' + page + ' 轮，边界无新增 ' + noNewCount + '/' + MAX_NO_NEW + '）', Math.min(95, 15 + page * 3));
         }
-        if (noNewCount >= MAX_NO_NEW || zeroAddedStreak >= MAX_ZERO_ADDED_STREAK) break;
+        if (noNewCount >= MAX_NO_NEW || zeroAddedStreak >= MAX_ZERO_ADDED_STREAK || loadingStallStreak >= MAX_ZERO_ADDED_STREAK) break;
       }
 
       if (!termination) {
-        termination = classifyRunTermination({ cancel: state.cancel, noNewCount: noNewCount, zeroAddedStreak: zeroAddedStreak, page: page });
+        termination = classifyRunTermination({ cancel: state.cancel, noNewCount: noNewCount, zeroAddedStreak: zeroAddedStreak, loadingStallStreak: loadingStallStreak, page: page });
       }
       if (termination === 'cancelled') updateStatus('已取消（终止原因：cancelled），保留已采集 ' + map.size + ' 条', 100);
       else if (termination === 'anchors_found' || termination === 'range_reached' || termination === 'incremental_reached') {
@@ -1252,19 +1276,30 @@
     refreshPreview();
   }
 
+  var dockRegistered = false;
+  var lastImActive = null;
+
   function syncDock(active) {
     if (!window.__DWD_DOCK__) return;
-    window.__DWD_DOCK__.register({
-      id: 'im-export',
-      domId: 'dwd-imexp-btn',
-      group: 'global',
-      order: 65,
-      tip: '导出私信',
-      iconHtml: EXPORT_SVG,
-      visible: active,
-      onClick: togglePanel
-    });
-    window.__DWD_DOCK__.update('im-export', { visible: active });
+    if (!dockRegistered) {
+      window.__DWD_DOCK__.register({
+        id: 'im-export',
+        domId: 'dwd-imexp-btn',
+        group: 'global',
+        order: 65,
+        tip: '导出私信',
+        iconHtml: EXPORT_SVG,
+        visible: active,
+        onClick: togglePanel
+      });
+      dockRegistered = true;
+      lastImActive = active;
+      return;
+    }
+    if (active !== lastImActive) {
+      lastImActive = active;
+      window.__DWD_DOCK__.update('im-export', { visible: active });
+    }
   }
 
   function syncVisibility() {

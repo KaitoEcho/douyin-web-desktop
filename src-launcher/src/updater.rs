@@ -382,7 +382,9 @@ fn unwrap_single_top_dir(stage: &Path) -> Result<(), String> {
     if !wrapper.join("DouyinLaunch.exe").is_file() {
         return Ok(());
     }
-    let children: Vec<(String, PathBuf)> = fs::read_dir(wrapper)
+    let tmp_wrapper = stage.join(".unwrap-tmp");
+    fs::rename(wrapper, &tmp_wrapper).map_err(|e| format!("暂存顶层目录失败：{e}"))?;
+    let children: Vec<(String, PathBuf)> = fs::read_dir(&tmp_wrapper)
         .map_err(|e| format!("读取顶层目录失败：{e}"))?
         .flatten()
         .map(|e| (e.file_name().to_string_lossy().to_string(), e.path()))
@@ -391,7 +393,7 @@ fn unwrap_single_top_dir(stage: &Path) -> Result<(), String> {
         let dst = stage.join(&name);
         fs::rename(&src, &dst).map_err(|e| format!("展开更新目录失败：{e}"))?;
     }
-    let _ = fs::remove_dir(wrapper);
+    let _ = fs::remove_dir(&tmp_wrapper);
     Ok(())
 }
 

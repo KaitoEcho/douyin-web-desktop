@@ -1856,6 +1856,18 @@ fn handle_web_message(state: &Rc<AppState>, source: &str, raw: &str) {
             });
         }
         "restartAndCleanCache" => {
+            static CACHE_CLEANUP_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+            if CACHE_CLEANUP_IN_PROGRESS.swap(true, Ordering::AcqRel) {
+                if let Some(wv) = state.webview.borrow().as_ref() {
+                    send_rpc_reply(
+                        wv,
+                        rpc_id,
+                        true,
+                        json!({ "ok": false, "error": "正在重启并清理缓存，请稍候。" }),
+                    );
+                }
+                return;
+            }
             let res = (|| -> std::result::Result<(), String> {
                 prefs::request_cache_cleanup(&state.data_dir)?;
                 let exe = std::env::current_exe()
@@ -1863,7 +1875,10 @@ fn handle_web_message(state: &Rc<AppState>, source: &str, raw: &str) {
                 let mut cmd = std::process::Command::new(exe);
                 cmd.arg("--clean-cache-after-pid")
                     .arg(std::process::id().to_string());
-                cmd.spawn().map_err(|e| format!("重启失败：{e}"))?;
+                if let Err(e) = cmd.spawn() {
+                    let _ = fs::remove_file(state.data_dir.join(prefs::CACHE_CLEANUP_MARKER));
+                    return Err(format!("重启失败：{e}"));
+                }
                 Ok(())
             })();
             match res {
@@ -1880,6 +1895,7 @@ fn handle_web_message(state: &Rc<AppState>, source: &str, raw: &str) {
                     });
                 }
                 Err(e) => {
+                    CACHE_CLEANUP_IN_PROGRESS.store(false, Ordering::Release);
                     if let Some(wv) = state.webview.borrow().as_ref() {
                         send_rpc_reply(wv, rpc_id, true, json!({ "ok": false, "error": e }));
                     }
@@ -1951,7 +1967,7 @@ fn handle_web_message(state: &Rc<AppState>, source: &str, raw: &str) {
     }
 }
 
-fn show_webview2_init_error_dialog(data_dir: &Path, detail: &str) {
+fn show_webview2_init_error_dialog(hwnd: HWND, data_dir: &Path, detail: &str) {
     let log_path = data_dir.join("launcher.log");
     let text = format!(
         "无法初始化 Microsoft Edge WebView2 运行时，页面无法加载。\r\n\r\n详情：{detail}\r\n\r\n请确认系统已安装 Microsoft Edge WebView2 Runtime（可从 https://developer.microsoft.com/microsoft-edge/webview2/ 下载安装）后重试。\r\n\r\n日志：{}",
@@ -1959,8 +1975,12 @@ fn show_webview2_init_error_dialog(data_dir: &Path, detail: &str) {
     );
     let text_h = HSTRING::from(text);
     let caption_h = HSTRING::from("抖音桌面版 · WebView2 初始化失败");
+    let owner = if hwnd.0.is_null() { None } else { Some(hwnd) };
     unsafe {
-        let _ = MessageBoxW(None, &text_h, &caption_h, MB_OK | MB_ICONERROR);
+        let _ = MessageBoxW(owner, &text_h, &caption_h, MB_OK | MB_ICONERROR);
+        if !hwnd.0.is_null() {
+            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
     }
 }
 
@@ -1990,10 +2010,14 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
             if let Err(ref e) = result {
                 prefs::log_line(&state_env.data_dir, &format!("env init failed: {e:?}"));
                 startup_log(&state_env.data_dir, "webview: environment failed");
-                show_webview2_init_error_dialog(&state_env.data_dir, &format!("Environment error: {e:?}"));
+                show_webview2_init_error_dialog(state_env.hwnd, &state_env.data_dir, &format!("Environment error: {e:?}"));
                 return Ok(());
             }
-            let Some(env) = env else { return Ok(()) };
+            let Some(env) = env else {
+                prefs::log_line(&state_env.data_dir, "env init returned None");
+                show_webview2_init_error_dialog(state_env.hwnd, &state_env.data_dir, "Environment returned None");
+                return Ok(());
+            };
             startup_log(&state_env.data_dir, "webview: environment ready");
             trace(&state_env.data_dir, "environment ready");
             let state_ctrl = state_env.clone();
@@ -2004,12 +2028,21 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                     if let Err(ref e) = res {
                         prefs::log_line(&state_ctrl.data_dir, &format!("ctrl failed: {e:?}"));
                         startup_log(&state_ctrl.data_dir, "webview: controller failed");
-                        show_webview2_init_error_dialog(&state_ctrl.data_dir, &format!("Controller error: {e:?}"));
+                        show_webview2_init_error_dialog(state_ctrl.hwnd, &state_ctrl.data_dir, &format!("Controller error: {e:?}"));
                         return Ok(());
                     }
-                    let Some(ctrl) = ctrl else { return Ok(()) };
-                    let Ok(wv) = (unsafe { ctrl.CoreWebView2() }) else {
+                    let Some(ctrl) = ctrl else {
+                        prefs::log_line(&state_ctrl.data_dir, "ctrl init returned None");
+                        show_webview2_init_error_dialog(state_ctrl.hwnd, &state_ctrl.data_dir, "Controller returned None");
                         return Ok(());
+                    };
+                    let wv = match unsafe { ctrl.CoreWebView2() } {
+                        Ok(w) => w,
+                        Err(e) => {
+                            prefs::log_line(&state_ctrl.data_dir, &format!("CoreWebView2() failed: {e:?}"));
+                            show_webview2_init_error_dialog(state_ctrl.hwnd, &state_ctrl.data_dir, &format!("CoreWebView2 error: {e:?}"));
+                            return Ok(());
+                        }
                     };
                     let mut browser_pid = 0u32;
                     if unsafe { wv.BrowserProcessId(&mut browser_pid) }.is_ok() && browser_pid != 0 {
@@ -2291,7 +2324,7 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
             unsafe {
                 if let Err(e) = env.CreateCoreWebView2Controller(state_env.hwnd, &ctrl_handler) {
                     prefs::log_line(&state_env.data_dir, &format!("CreateCoreWebView2Controller call failed: {e:?}"));
-                    show_webview2_init_error_dialog(&state_env.data_dir, &format!("{e:?}"));
+                    show_webview2_init_error_dialog(state_env.hwnd, &state_env.data_dir, &format!("{e:?}"));
                 }
             }
             startup_log(&state_env.data_dir, "webview: controller requested");
@@ -2309,7 +2342,7 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
             &handler,
         ) {
             prefs::log_line(&state.data_dir, &format!("CreateCoreWebView2EnvironmentWithOptions call failed: {e:?}"));
-            show_webview2_init_error_dialog(&state.data_dir, &format!("{e:?}"));
+            show_webview2_init_error_dialog(state.hwnd, &state.data_dir, &format!("{e:?}"));
         }
     }
     trace(

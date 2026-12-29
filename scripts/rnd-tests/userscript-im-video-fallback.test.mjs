@@ -326,16 +326,23 @@ test('28-im-video8-fallback: scanCards reads React Fiber, handles type 7/168 and
   assert.equal(doc.created.filter((i) => i.getAttribute(ATTR) === 'img' && i.parentNode === good.cover).length, 0);
 });
 
-test('28-im-video8-fallback: does not hijack clicks on degraded type-8 cards (preserves native immersive modal)', () => {
+test('28-im-video8-fallback: does not register click listeners, binds visibilitychange in start/stop, and cleans detached observers', () => {
   const { api, doc, opened } = loadFallback(() => 'load');
   const raw = type8();
-  const { cover, play } = makeCard(doc, raw);
-  assert.equal(api.processContainer(cover, raw, true), true);
-  // No capture-phase click listener registered, and calling onClickCapture does not navigate to /video/.
+  const { cover } = makeCard(doc, raw);
+  api.start();
   assert.equal(doc.listeners.filter((l) => l.type === 'click').length, 0);
-  const ev = { button: 0, target: play, defaultPrevented: false, stopped: false, immediate: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, stopImmediatePropagation() { this.immediate = true; } };
-  api.onClickCapture(ev);
+  assert.equal(doc.listeners.filter((l) => l.type === 'visibilitychange').length, 1);
+  assert.equal(api.onClickCapture, undefined);
+  assert.equal(api.processContainer(cover, raw, true), true);
   assert.equal(opened.length, 0);
-  assert.equal(ev.defaultPrevented, false);
-  assert.equal(ev.stopped, false);
+
+  // Detached container is swept cleanly on next scanCards()
+  cover.isConnected = false;
+  api.scanCards();
+  assert.equal(cover.getAttribute(ATTR), null);
+  assert.equal(cover.children.length, 0);
+
+  api.stop();
+  assert.equal(doc.listeners.filter((l) => l.type === 'visibilitychange').length, 0);
 });

@@ -133,7 +133,7 @@
 
   var menu = [];
   window.__GM_MENU__ = menu;
-  var btn = null, panel = null, btnTimer = null;
+  var btn = null, panel = null;
 
   var SCRIPT_OPTS = [
     { f: '10-frequenk-enhancer.user.js', label: '网页体验增强' },
@@ -307,8 +307,6 @@
     var nativeMovingUntil = 0, motionTimer = 0, syncFrame = 0;
     var observedNodes = typeof WeakSet === 'function' ? new WeakSet() : [];
     var observedAsides = typeof WeakSet === 'function' ? new WeakSet() : null;
-    var shiftedGrid = null;
-    var modalUiTimer = 0;
     var lastModalBar = null;
     var openingTimer = 0;
 
@@ -338,11 +336,6 @@
         if (score > bestScore) { bestScore = score; best = r; }
       }
       return best;
-    }
-    function syncModalVisibility() {
-      var root = document.documentElement;
-      if (!root) return;
-      root.classList.toggle('dwd-modal-ui-active', api.placement === 'modal');
     }
     function mountModalButtonsInline(grid) {
       var fsEl = document.getElementById('dwd-modal-fs-btn');
@@ -462,38 +455,6 @@
         return true;
       }
       return false;
-    }
-    function findActionColumnRect(vw, vh) {
-      var els = document.querySelectorAll('[data-e2e="video-player-digg"], [data-e2e="feed-comment-icon"], [data-e2e="video-player-collect"], [data-e2e="video-player-share"], [data-e2e="video-avatar"]');
-      var union = null;
-      for (var i = 0; i < els.length; i++) {
-        var el = els[i];
-        if (!styleVisible(el)) continue;
-        var r = el.getBoundingClientRect();
-        if (r.width < 16 || r.height < 12 || clippedRatio(r, vw, vh) < 0.6) continue;
-        var stack = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        var hit = false;
-        if (stack) {
-          for (var j = 0; j < stack.length; j++) {
-            var n = stack[j];
-            if (n === el || el.contains(n)) { hit = true; break; }
-            if (isOwnNode(n)) continue;
-            break;
-          }
-        }
-        if (!hit) continue;
-        if (!union) union = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-        else {
-          union.left = Math.min(union.left, r.left);
-          union.top = Math.min(union.top, r.top);
-          union.right = Math.max(union.right, r.right);
-          union.bottom = Math.max(union.bottom, r.bottom);
-        }
-      }
-      if (!union) return null;
-      union.width = union.right - union.left;
-      union.height = union.bottom - union.top;
-      return union;
     }
     function findNativeSwitchRect(vw, vh) {
       var candidates = [];
@@ -627,6 +588,9 @@
     }
     function hasActiveVideo(vw, vh) {
       if (isBrowseRoute()) return false;
+      var p = '';
+      try { p = String(window.location && window.location.pathname || ''); } catch (e) {}
+      if (/^\/note(\/|$)/.test(p)) return true;
       var minArea = vw * vh * 0.16;
       var activeWrap = document.querySelector('[data-e2e="feed-active-video"]');
       if (activeWrap && styleVisible(activeWrap)) {
@@ -675,7 +639,7 @@
         '#dwd-dock.is-compact .dwd-dock-item { width: 26px; height: 26px; border-radius: 7px; }',
         '#dwd-dock.is-compact .dwd-dock-item svg { width: 15px; height: 15px; }',
         '#dwd-dock.is-compact .dwd-dock-badge { top: -4px; right: -6px; height: 12px; min-width: 12px; font-size: 8px; line-height: 12px; padding: 0 3px; }',
-        '#dwd-dock:hover, #dwd-dock:focus-within, #dwd-dock.is-revealed, #dwd-dock.has-popup { opacity: 1; }',
+        '#dwd-dock:hover, #dwd-dock:focus-within, #dwd-dock.has-popup { opacity: 1; }',
         '#dwd-dock-video, #dwd-dock-global { display: flex; flex-direction: column; align-items: center; gap: 2px; }',
         '#dwd-dock-sep { width: 20px; height: 1px; margin: 3px 0; background: rgba(255, 255, 255, 0.12); flex: none; }',
         '#dwd-dock-sep.is-hidden { display: none; }',
@@ -747,26 +711,6 @@
         '.dwd-im-ext-btn svg { width: 13px; height: 13px; display: block; flex: none; pointer-events: none; }'
       ].join('\n');
       (document.head || document.documentElement).appendChild(style);
-    }
-    function bindModalButtonHover() {
-      [].slice.call(document.querySelectorAll('.dwd-modal-bar-btn')).forEach(function (btn) {
-        if (btn.getAttribute('data-dwd-modal-hover')) return;
-        btn.setAttribute('data-dwd-modal-hover', '1');
-        btn.addEventListener('pointerenter', function () { document.documentElement.classList.add('dwd-modal-hover'); });
-        btn.addEventListener('pointerleave', function () { document.documentElement.classList.remove('dwd-modal-hover'); });
-      });
-    }
-    function applyModalGrid(grid) {
-      if (shiftedGrid) shiftedGrid.classList.remove('dwd-modal-bar-shift');
-      shiftedGrid = null;
-      [].slice.call(document.querySelectorAll('.dwd-modal-bar-shift')).forEach(function (g) { g.classList.remove('dwd-modal-bar-shift'); });
-    }
-    function showModalUi() {
-      syncModalVisibility();
-    }
-    function hideModalUi() {
-      if (modalUiTimer) { clearTimeout(modalUiTimer); modalUiTimer = 0; }
-      document.documentElement.classList.remove('dwd-modal-ui-active');
     }
     function readMotion() {
       var duration = '200ms', easing = 'ease';
@@ -872,10 +816,6 @@
           if (openingTimer) { clearTimeout(openingTimer); openingTimer = 0; }
           root.classList.remove('dwd-opening-modal');
           bindMutationTargets();
-          syncModalVisibility();
-        } else {
-          hideModalUi();
-          root.classList.remove('dwd-modal-hover');
         }
         var emojiHost = document.getElementById('dq-emoji-manager-host');
         if (emojiHost) emojiHost.classList.toggle('dwd-modal-hidden', isModal || isOverlay);
@@ -885,11 +825,8 @@
           var clampedModalDl = Math.max(12, Math.min(vw - 266, vw - (modalBar.actionLeft - 12)));
           api.panelDlRight = clampedModalDl;
           setVar('--dwd-panel-dl-right', api.panelDlRight);
-          applyModalGrid(modalBar.grid);
-          bindModalButtonHover();
         } else {
           mountModalButtonsInline(null);
-          applyModalGrid(null);
         }
       }
       if (placement !== prevPlacement || mode !== prevMode) {
@@ -970,10 +907,6 @@
     function onTransition(ev) {
       var t = ev.target;
       if (!t || !t.closest) return;
-      if (api.placement === 'modal' && (t.classList.contains('xgplayer-controls') || t.classList.contains('xgplayer') || !!t.closest('.xgplayer-controls'))) {
-        syncModalVisibility();
-        return;
-      }
       var drawer = t.tagName === 'ASIDE' || !!t.closest('aside');
       if (t.id === 'douyin-right-container' || drawer || t.closest('.xgplayer-playswitch')) {
         if (ev.type === 'transitionend' || ev.type === 'transitioncancel') {
@@ -1018,7 +951,6 @@
       document.addEventListener(type, scheduleSync, true);
     });
     document.addEventListener('pointerdown', function (ev) {
-      if (api.placement === 'modal') showModalUi();
       var t = ev.target;
       if (t && t.closest && api.placement !== 'modal' && t.closest('aside, [data-e2e="im-dialog"]')) {
         var root = document.documentElement;
@@ -1045,21 +977,14 @@
       var now = performance.now();
       if (now - lastPointerSync < 90) return;
       lastPointerSync = now;
-      showModalUi();
       scheduleSync();
     }, { capture: true, passive: true });
     document.addEventListener('keydown', function () {
       if (api.placement === 'modal') {
-        showModalUi();
         setTimeout(scheduleSync, 80);
         setTimeout(scheduleSync, 260);
       }
     }, true);
-    window.addEventListener('dwd-float-placement', function (ev) {
-      if (ev.detail && ev.detail.placement === 'modal' && typeof closePanel === 'function') {
-        try { closePanel(); } catch (e) {}
-      }
-    });
     window.addEventListener('resize', function () { nativeMovingUntil = 0; sync(true, true); }, { passive: true });
     window.addEventListener('popstate', function () { setTimeout(function () { sync(true, true); bindMutationTargets(); }, 300); });
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
@@ -1071,21 +996,6 @@
       if (performance.now() >= nativeMovingUntil) sync(false, false);
     }, 800);
   })();
-
-  // 右下角齿轮（位于下载按钮正下方）：鼠标靠近右下角时才淡入，平时完全隐藏。
-  var ZONE_R = 110, ZONE_B = 352;
-  var winW = window.innerWidth, winH = window.innerHeight;
-  var lastInside = false, lastMoveTs = 0;
-
-  function showBtn(on) {
-    if (!btn) return;
-    if (on) {
-      if (btn.style.opacity !== '.9') btn.style.opacity = '.9';
-      if (btnTimer) { clearTimeout(btnTimer); btnTimer = null; }
-    } else if (!btnTimer && (!panel || panel.style.display !== 'flex')) {
-      btnTimer = setTimeout(function () { btn.style.opacity = '0'; btnTimer = null; }, 1200);
-    }
-  }
 
   // Unified dark-glass companion dock shared by all non-official tools.
   (function installCompanionDock() {
@@ -2968,11 +2878,6 @@
     });
     window.addEventListener('dwd-fullscreen-change', refreshFsBtn);
     refreshFsBtn();
-
-    window.addEventListener('resize', function () {
-      winW = window.innerWidth;
-      winH = window.innerHeight;
-    }, { passive: true });
 
     document.addEventListener('click', function () { closePanel(); });
     document.addEventListener('keydown', function (e) {

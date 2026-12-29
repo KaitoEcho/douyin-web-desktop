@@ -258,7 +258,7 @@
 
   function isInImDrawer(el) {
     if (!el || !el.closest) return false;
-    return !!el.closest('aside, [data-e2e="im-dialog"]');
+    return !!el.closest('aside, [data-e2e="im-dialog"], .messageMessageListwrapper');
   }
 
   function isEmojiText(str) {
@@ -446,7 +446,8 @@
       }
     }
 
-    // 3. Structural fallback if class names ever change (no strict zIndex floor since Douyin uses z-index: 6).
+    // 3. Structural fallback if class names ever change (only when an IM context menu popup is present).
+    if (!document.querySelector('.MessageOperatePopWindowwrapper')) return null;
     var vw = window.innerWidth || 0;
     var vh = window.innerHeight || 0;
     if (!vw || !vh) return null;
@@ -1089,7 +1090,7 @@
       if (document.hidden || state.running) return;
       var inChat = false;
       try { inChat = /^\/chat(\/|$)/.test(String(window.location && window.location.pathname || '')); } catch (e) {}
-      var hasIm = inChat || !!document.querySelector('aside, [data-e2e="im-dialog"], .messageMessageListwrapper');
+      var hasIm = inChat || !!document.querySelector('[data-e2e="im-dialog"], .messageMessageListwrapper');
       if (!hasIm) {
         if (state.pickerEl && !state.pickerEl.isConnected) state.pickerEl = null;
         if (state.targetEl && !state.targetEl.isConnected) state.targetEl = null;

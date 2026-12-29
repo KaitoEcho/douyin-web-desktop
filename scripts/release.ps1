@@ -56,7 +56,7 @@ function Invoke-NativeSafe {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $output = @(& $FilePath @Arguments 2>$null)
+        $output = @(& $FilePath @Arguments 2>&1 | ForEach-Object { $_.ToString() })
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previous
@@ -192,12 +192,14 @@ $folderZipPath = Join-Path $distDir $FolderZipName
 $sigPath = Join-Path $distDir $SigName
 $pkgDir = Join-Path $distDir 'Douyin-Web-Desktop-Portable'
 if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { Fail "zip not produced: $zipPath" }
+if (-not (Test-Path -LiteralPath $folderZipPath -PathType Leaf)) { Fail "folder zip not produced: $folderZipPath" }
 if (-not (Test-Path -LiteralPath $sigPath -PathType Leaf)) { Fail "signature asset not produced: $sigPath (is DWD_SIGNING_KEY usable?)" }
 
 & node (Join-Path $Root 'scripts\verify-release.mjs') $zipPath $sigPath
 if ($LASTEXITCODE -ne 0) { Fail "release signature does not match the key embedded in the launcher" }
 
 $zipHash = Get-Sha256 $zipPath
+$folderZipHash = Get-Sha256 $folderZipPath
 $sigHash = Get-Sha256 $sigPath
 $zipSize = (Get-Item -LiteralPath $zipPath).Length
 
@@ -207,6 +209,7 @@ $manifestLines = Get-Content -LiteralPath $manifestPath -Encoding UTF8
 $manifestChecked = 0
 $manifestProblems = @()
 $hasZipLine = $false
+$hasFolderZipLine = $false
 foreach ($line in $manifestLines) {
     if (-not $line -or $line.StartsWith('#')) { continue }
     if ($line -match '^([0-9a-fA-F]{64})\s{2}(.+)$') {
@@ -217,6 +220,7 @@ foreach ($line in $manifestLines) {
             $hasZipLine = $true
         } elseif ($rel -eq $FolderZipName) {
             $file = $folderZipPath
+            $hasFolderZipLine = $true
         } else {
             $file = Join-Path $pkgDir $rel
         }
@@ -232,6 +236,7 @@ foreach ($line in $manifestLines) {
     }
 }
 if (-not $hasZipLine) { Fail "releases/PACKAGE_SHA256.txt has no line for $ZipName" }
+if (-not $hasFolderZipLine) { Fail "releases/PACKAGE_SHA256.txt has no line for $FolderZipName" }
 if ($manifestProblems.Count -gt 0) { Fail ("manifest verification failed: " + ($manifestProblems -join '; ')) }
 
 $afterProbe = Invoke-NativeSafe -FilePath 'git' -Arguments @('-C', $Root, 'status', '--porcelain')
@@ -297,8 +302,7 @@ try {
     Fail "failed to prepare release notes: $($_.Exception.Message)"
 }
 
-$releaseAssets = @($zipPath, $sigPath)
-if (Test-Path -LiteralPath $folderZipPath -PathType Leaf) { $releaseAssets += $folderZipPath }
+$releaseAssets = @($zipPath, $sigPath, $folderZipPath)
 $createProbe = Invoke-NativeSafe -FilePath 'gh' -Arguments (@('release', 'create', "v$version") + $releaseAssets + @('-R', $RepoName, '--title', "Douyin Web Desktop v$version", '--notes-file', $notesPath, '--target', 'main', '--latest'))
 $createExit = $createProbe.ExitCode
 $createOutput = $createProbe.Output.Trim()
@@ -315,13 +319,17 @@ try {
 }
 if ($rel.isDraft -or $rel.isPrerelease) { Fail "release v$version is draft/prerelease" }
 $assetNames = @($rel.assets | ForEach-Object { $_.name })
-if (-not (($assetNames -contains $ZipName) -and ($assetNames -contains $SigName))) {
-    Fail ("release assets incomplete: " + ($assetNames -join ', ') + "; expected $ZipName and $SigName")
+if (-not (($assetNames -contains $ZipName) -and ($assetNames -contains $SigName) -and ($assetNames -contains $FolderZipName))) {
+    Fail ("release assets incomplete: " + ($assetNames -join ', ') + "; expected $ZipName, $SigName and $FolderZipName")
 }
 $zipAsset = @($rel.assets | Where-Object { $_.name -eq $ZipName })[0]
+$folderZipAsset = @($rel.assets | Where-Object { $_.name -eq $FolderZipName })[0]
 $sigAsset = @($rel.assets | Where-Object { $_.name -eq $SigName })[0]
 if ($zipAsset.digest -and $zipAsset.digest.ToLower() -ne "sha256:$zipHash") {
     Fail "remote zip digest $($zipAsset.digest) != local sha256:$zipHash"
+}
+if ($folderZipAsset.digest -and $folderZipAsset.digest.ToLower() -ne "sha256:$folderZipHash") {
+    Fail "remote folder zip digest $($folderZipAsset.digest) != local sha256:$folderZipHash"
 }
 if ($sigAsset.digest -and $sigAsset.digest.ToLower() -ne "sha256:$sigHash") {
     Fail "remote signature digest $($sigAsset.digest) != local sha256:$sigHash"

@@ -700,12 +700,22 @@ pub fn cleanup_caches_if_requested(
             continue;
         }
         let before = dir_size_bytes(&target);
-        let res = if target.is_dir() {
-            fs::remove_dir_all(&target)
-        } else {
-            fs::remove_file(&target)
-        };
-        if res.is_ok() {
+        let mut removed = false;
+        for attempt in 0..3 {
+            let res = if target.is_dir() {
+                fs::remove_dir_all(&target)
+            } else {
+                fs::remove_file(&target)
+            };
+            if res.is_ok() || !target.exists() {
+                removed = true;
+                break;
+            }
+            if attempt < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+        }
+        if removed {
             freed = freed.saturating_add(before);
         } else {
             let after = dir_size_bytes(&target);
@@ -723,6 +733,7 @@ pub fn cleanup_caches_if_requested(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let _ = fs::create_dir_all(data_dir);
     let result = serde_json::json!({ "freedBytes": freed, "at": ts });
     let _ = fs::write(
         data_dir.join(CACHE_CLEANUP_RESULT),

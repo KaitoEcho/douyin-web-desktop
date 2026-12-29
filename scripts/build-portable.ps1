@@ -14,9 +14,12 @@ $PkgDir = Join-Path $DistBase 'Douyin-Web-Desktop-Portable'
 $ZipPath = Join-Path $DistBase 'Douyin-Web-Desktop-Portable.zip'
 $FolderZipPath = Join-Path $DistBase 'Douyin-Web-Desktop-Portable-Folder.zip'
 
-if (Test-Path $PkgDir) { Remove-Item $PkgDir -Recurse -Force }
-if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
-if (Test-Path $FolderZipPath) { Remove-Item $FolderZipPath -Force }
+$SigPath = "$ZipPath.sig"
+
+if (Test-Path -LiteralPath $PkgDir) { Remove-Item -LiteralPath $PkgDir -Recurse -Force }
+if (Test-Path -LiteralPath $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
+if (Test-Path -LiteralPath $SigPath) { Remove-Item -LiteralPath $SigPath -Force }
+if (Test-Path -LiteralPath $FolderZipPath) { Remove-Item -LiteralPath $FolderZipPath -Force }
 
 Write-Host '[2/4] Assembling portable directory...'
 New-Item -ItemType Directory -Force -Path (Join-Path $PkgDir 'app\userscripts') | Out-Null
@@ -30,7 +33,7 @@ Copy-Item (Join-Path $Root 'LICENSE'),(Join-Path $Root 'LICENSES.md'),(Join-Path
 Copy-Item (Join-Path $Root 'licenses\GPL-3.0.txt') (Join-Path $PkgDir 'licenses\GPL-3.0.txt')
 
 @"
-Douyin Web Desktop v2.9.9 便携包
+Douyin Web Desktop v2.9.10 便携包
 ==============================
 1. 手动下载建议解压 Douyin-Web-Desktop-Portable-Folder.zip（单层文件夹 DouyinWebDesktop/），进入后双击 DouyinLaunch.exe 即可使用；Douyin-Web-Desktop-Portable.zip 为自动更新专用平铺包。
 2. 登录态、下载偏好与日志默认保存在 %LOCALAPPDATA%\DouyinWebDesktop，升级程序不丢登录。
@@ -83,8 +86,8 @@ if ($env:DWD_SIGNING_KEY) {
 Write-Host '[4/4] Generating SHA256 manifest...'
 $ShaOut = Join-Path $Root 'releases\PACKAGE_SHA256.txt'
 New-Item -ItemType Directory -Force -Path (Split-Path $ShaOut) | Out-Null
-$Items = Get-ChildItem -Path $PkgDir -Recurse -File | Sort-Object FullName
-$Lines = @("# Douyin Web Desktop v2.9.9 Portable SHA256")
+$Items = Get-ChildItem -LiteralPath $PkgDir -Recurse -File | Sort-Object FullName
+$Lines = @("# Douyin Web Desktop v2.9.10 Portable SHA256")
 foreach ($it in $Items) {
   $h = (Get-FileHash $it.FullName -Algorithm SHA256).Hash.ToLower()
   $rel = $it.FullName.Substring($PkgDir.Length + 1).Replace('\', '/')

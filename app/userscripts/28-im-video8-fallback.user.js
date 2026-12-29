@@ -16,15 +16,16 @@
   var ATTR_COVER = 'cover';
   var ATTR_IMG = 'img';
   var SCAN_DELAY_MS = 120;
-  var CARD_SEL = '.MessageItemShareAwemecontainer';
   var COVER_SEL = '.MessageItemShareAwemeawemeContainer';
   var ROW_SEL = '[data-message-server-id]';
 
   var started = false;
   var scheduleTimer = 0;
   var docObserver = null;
+  var visibilityBound = false;
   var containerStates = typeof WeakMap === 'function' ? new WeakMap() : null;
   var failedContainers = typeof WeakMap === 'function' ? new WeakMap() : null;
+  var activeStates = typeof Set === 'function' ? new Set() : null;
 
   function styleOf(el) {
     if (!el) return null;
@@ -175,6 +176,7 @@
   function disconnectState(st) {
     if (!st) return;
     st.active = false;
+    if (activeStates) activeStates.delete(st);
     if (st.nativeObserver) {
       try { st.nativeObserver.disconnect(); } catch (e) {}
       st.nativeObserver = null;
@@ -227,7 +229,6 @@
       return;
     }
     var url = st.coverUrls[st.nextIndex++];
-    st.lastTriedUrl = url;
     try {
       st.img.src = url;
     } catch (e) {
@@ -246,6 +247,10 @@
 
   function processContainer(container, rawOverride, hasOverride) {
     if (!container || !containerStates) return false;
+    if (container.isConnected === false) {
+      cleanupFallback(container);
+      return false;
+    }
     var row = container.closest ? container.closest(ROW_SEL) : null;
     if (!row) {
       if (container.getAttribute && container.getAttribute(ATTR) === ATTR_COVER) cleanupFallback(container);
@@ -283,15 +288,14 @@
     st = {
       container: container,
       itemId: parsed.itemId,
-      videoUrl: parsed.videoUrl,
       coverUrls: parsed.coverUrls,
       nextIndex: 0,
-      lastTriedUrl: '',
       img: null,
       active: true,
       nativeObserver: null
     };
     containerStates.set(container, st);
+    if (activeStates) activeStates.add(st);
     container.setAttribute(ATTR, ATTR_COVER);
 
     var img = document.createElement('img');
@@ -306,9 +310,6 @@
     img.style.objectPosition = 'center';
     img.style.display = 'block';
     img.style.pointerEvents = 'none';
-    img.onload = function () {
-      if (st.active && st.img === img) st.loaded = true;
-    };
     img.onerror = function () {
       if (!st.active || st.img !== img) return;
       tryNextCandidate(st);
@@ -324,7 +325,18 @@
     return st.active && containerStates.has(container);
   }
 
+  function sweepDisconnectedStates() {
+    if (!activeStates || !activeStates.size) return;
+    activeStates.forEach(function (st) {
+      if (!st || !st.container || st.container.isConnected === false) {
+        if (st && st.container) cleanupFallback(st.container);
+        else disconnectState(st);
+      }
+    });
+  }
+
   function scanCards() {
+    sweepDisconnectedStates();
     if (!document.querySelectorAll || !containerStates) return 0;
     var applied = 0;
     var cards = document.querySelectorAll(ROW_SEL + ' ' + COVER_SEL);
@@ -344,18 +356,19 @@
     return applied;
   }
 
-  // Native clicks on type-8 cards open Douyin's immersive modal player while keeping the right IM drawer.
-  // Never hijack clicks with window.open('/video/...') which would navigate away from /chat.
-  function onClickCapture() {}
+  function onVisibilityChange() {
+    if (started && typeof document !== 'undefined' && !document.hidden) scheduleScan(0);
+  }
 
   function scheduleScan(delay) {
     if (!started || scheduleTimer) return;
-    if (typeof document !== 'undefined' && document.hidden) return;
-    if (document.querySelector && !document.querySelector(COVER_SEL) && !document.querySelector('[' + ATTR + '="' + ATTR_COVER + '"]')) return;
     var wait = typeof delay === 'number' ? delay : SCAN_DELAY_MS;
     scheduleTimer = setTimeout(function () {
       scheduleTimer = 0;
       if (!started) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      sweepDisconnectedStates();
+      if (document.querySelector && !document.querySelector(COVER_SEL) && !document.querySelector('[' + ATTR + '="' + ATTR_COVER + '"]')) return;
       try { scanCards(); } catch (e) {}
     }, wait);
   }
@@ -363,6 +376,10 @@
   function start() {
     if (started) return;
     started = true;
+    if (!visibilityBound && document.addEventListener) {
+      document.addEventListener('visibilitychange', onVisibilityChange, false);
+      visibilityBound = true;
+    }
     scheduleScan(0);
     if (window.MutationObserver && document.documentElement) {
       try {
@@ -381,6 +398,17 @@
     started = false;
     if (scheduleTimer) { clearTimeout(scheduleTimer); scheduleTimer = 0; }
     if (docObserver) { try { docObserver.disconnect(); } catch (e) {} docObserver = null; }
+    if (visibilityBound && document.removeEventListener) {
+      document.removeEventListener('visibilitychange', onVisibilityChange, false);
+      visibilityBound = false;
+    }
+    if (activeStates) {
+      Array.from(activeStates).forEach(function (st) {
+        if (st && st.container) cleanupFallback(st.container);
+        else disconnectState(st);
+      });
+      activeStates.clear();
+    }
     var marked = document.querySelectorAll ? document.querySelectorAll('[' + ATTR + '="' + ATTR_COVER + '"]') : [];
     for (var i = 0; i < marked.length; i++) cleanupFallback(marked[i]);
     containerStates = typeof WeakMap === 'function' ? new WeakMap() : null;
@@ -394,7 +422,6 @@
     processContainer: processContainer,
     cleanupFallback: cleanupFallback,
     scanCards: scanCards,
-    onClickCapture: onClickCapture,
     start: start,
     stop: stop,
     getConfig: function () { return { scanDelayMs: SCAN_DELAY_MS, attr: ATTR }; }
