@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod downloader;
+mod live_recorder;
 mod prefs;
 mod updater;
 
@@ -1287,7 +1288,12 @@ fn build_init_script(
     window.chrome.webview.addEventListener('message', function(ev) {
       var m = ev && ev.data;
       if (typeof m === 'string') { try { m = JSON.parse(m); } catch (e) { return; } }
-      if (!m || m.type !== 'rpc' || !m.id) return;
+      if (!m) return;
+      if (m.type === 'liveRecProgress') {
+        try { window.dispatchEvent(new CustomEvent('dwd-live-rec-progress', { detail: m })); } catch (err) {}
+        return;
+      }
+      if (m.type !== 'rpc' || !m.id) return;
       var cb = pending[m.id];
       if (!cb) return;
       delete pending[m.id];
@@ -1307,6 +1313,12 @@ fn build_init_script(
   window.__dyCopyLoginCookies = function() { return rpc('copyLoginCookies', null); };
   window.__dyGetCacheInfo = function() { return rpc('getCacheInfo', null); };
   window.__dyRestartAndCleanCache = function() { return rpc('restartAndCleanCache', null); };
+  window.__dyLiveRec = function(action, payload) {
+    var map = { start: 'liveRecStart', stop: 'liveRecStop', status: 'liveRecStatus', openDir: 'liveRecOpenDir' };
+    var t = map[String(action || '')];
+    if (!t) return Promise.reject(new Error('unknown liveRec action'));
+    return rpc(t, payload || {});
+  };
   function shortcutFromEvent(e) {
     var key = '', fn = false;
     if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.key)) { key = e.key; fn = true; }
@@ -1465,12 +1477,12 @@ fn build_init_script(
         String::new()
     } else if tracing {
         format!(
-            "(function(){{if(window.top!==window.self)return;function __run(){{var __dql=performance.now();try{{\n{}\n}}catch(e){{console.error(\"[inject] late error\",e)}}try{{window.__dqTrace&&window.__dqTrace(\"late-total\",__dql);}}catch(e){{}}}}if(document.readyState===\"loading\"){{document.addEventListener(\"DOMContentLoaded\",__run,{{once:true}})}}else{{__run()}}}})();",
+            "(function(){{if(window.top!==window.self)return;function __run(){{var __dql=performance.now();try{{\n{}\n}}catch(e){{console.error(\"[inject] late error\",e)}}try{{window.__dqTrace&&window.__dqTrace(\"late-total\",__dql);}}catch(e){{}}}}function __sched(){{setTimeout(__run,0)}}if(document.readyState===\"loading\"){{document.addEventListener(\"DOMContentLoaded\",__sched,{{once:true}})}}else{{__sched()}}}})();",
             late_blocks.join("\n")
         )
     } else {
         format!(
-            "(function(){{if(window.top!==window.self)return;function __run(){{try{{\n{}\n}}catch(e){{console.error(\"[inject] late error\",e)}}}}if(document.readyState===\"loading\"){{document.addEventListener(\"DOMContentLoaded\",__run,{{once:true}})}}else{{__run()}}}})();",
+            "(function(){{if(window.top!==window.self)return;function __run(){{try{{\n{}\n}}catch(e){{console.error(\"[inject] late error\",e)}}}}function __sched(){{setTimeout(__run,0)}}if(document.readyState===\"loading\"){{document.addEventListener(\"DOMContentLoaded\",__sched,{{once:true}})}}else{{__sched()}}}})();",
             late_blocks.join("\n")
         )
     };
@@ -1751,6 +1763,81 @@ fn handle_web_message(state: &Rc<AppState>, source: &str, raw: &str) {
             };
             if let Some(wv) = state.webview.borrow().as_ref() {
                 send_rpc_reply(wv, rpc_id, true, res_val);
+            }
+        }
+        "liveRecStart" => {
+            let Some(payload) = msg.get("payload").cloned() else {
+                if let Some(wv) = state.webview.borrow().as_ref() {
+                    send_rpc_reply(wv, rpc_id, false, json!("missing liveRecStart payload"));
+                }
+                return;
+            };
+            let req: live_recorder::StartRequest = match serde_json::from_value(payload) {
+                Ok(r) => r,
+                Err(e) => {
+                    if let Some(wv) = state.webview.borrow().as_ref() {
+                        send_rpc_reply(wv, rpc_id, false, json!(format!("invalid liveRecStart payload: {e}")));
+                    }
+                    return;
+                }
+            };
+            let hwnd_raw = state.hwnd.0 as usize;
+            let data_dir = state.data_dir.clone();
+            let prefs_snap = state
+                .prefs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let res = live_recorder::start_recording(req, &prefs_snap, &data_dir, move |val| {
+                post_json_to_ui(hwnd_raw, val);
+            });
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                match res {
+                    Ok(v) => send_rpc_reply(wv, rpc_id, true, v),
+                    Err(e) => send_rpc_reply(wv, rpc_id, false, json!(e)),
+                }
+            }
+        }
+        "liveRecStop" => {
+            let req: live_recorder::StopRequest = msg
+                .get("payload")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            let hwnd_raw = state.hwnd.0 as usize;
+            std::thread::spawn(move || match live_recorder::stop_recording(req) {
+                Ok(v) => post_json_to_ui(
+                    hwnd_raw,
+                    json!({ "type": "rpc", "id": rpc_id, "ok": true, "result": v }),
+                ),
+                Err(e) => post_json_to_ui(
+                    hwnd_raw,
+                    json!({ "type": "rpc", "id": rpc_id, "ok": false, "result": e }),
+                ),
+            });
+        }
+        "liveRecStatus" => {
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                send_rpc_reply(wv, rpc_id, true, live_recorder::status_all());
+            }
+        }
+        "liveRecOpenDir" => {
+            let req: live_recorder::OpenDirRequest = msg
+                .get("payload")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            let prefs_snap = state
+                .prefs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let res = live_recorder::open_dir(req, &prefs_snap);
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                match res {
+                    Ok(v) => send_rpc_reply(wv, rpc_id, true, v),
+                    Err(e) => send_rpc_reply(wv, rpc_id, false, json!(e)),
+                }
             }
         }
         "http" => {
@@ -2516,6 +2603,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            live_recorder::stop_all_gracefully(Duration::from_secs(3));
             uninstall_pip_wheel_hook();
             PIP_MAIN_HWND.store(0, Ordering::Relaxed);
             if !ptr.is_null() {

@@ -13,7 +13,7 @@ static PREFS_IO_LOCK: Mutex<()> = Mutex::new(());
 
 pub const DEFAULT_PARSE_API: &str = "https://parse.rcuts.com:8443/v1/parse";
 pub const PREFS_SCHEMA_VERSION: u64 = 1;
-const KNOWN_PREF_KEYS: [&str; 15] = [
+const KNOWN_PREF_KEYS: [&str; 17] = [
     "media",
     "music",
     "cover",
@@ -29,7 +29,20 @@ const KNOWN_PREF_KEYS: [&str; 15] = [
     "abLoopAutoJump",
     "pipEnabled",
     "videoFilterEnabled",
+    "liveRecordQuality",
+    "hideLiveGiftBar",
 ];
+
+pub fn normalize_live_record_quality(raw: &str) -> Option<String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "origin" => Some("origin".to_string()),
+        "uhd" => Some("uhd".to_string()),
+        "hd" => Some("hd".to_string()),
+        "sd" => Some("sd".to_string()),
+        "ld" => Some("ld".to_string()),
+        _ => None,
+    }
+}
 
 /// 默认关闭的增强类脚本：用户需在设置中显式开启，自行承担平台协议与使用风险。
 pub const DEFAULT_DISABLED_SCRIPTS: &[&str] = &[
@@ -139,6 +152,10 @@ pub struct Prefs {
     pub pip_enabled: bool,
     #[serde(rename = "videoFilterEnabled")]
     pub video_filter_enabled: bool,
+    #[serde(rename = "liveRecordQuality", skip_serializing_if = "Option::is_none")]
+    pub live_record_quality: Option<String>,
+    #[serde(rename = "hideLiveGiftBar")]
+    pub hide_live_gift_bar: bool,
     pub disabled_scripts: Vec<String>,
 }
 
@@ -159,6 +176,8 @@ impl Default for Prefs {
             ab_loop_auto_jump: true,
             pip_enabled: false,
             video_filter_enabled: false,
+            live_record_quality: Some("origin".to_string()),
+            hide_live_gift_bar: false,
             disabled_scripts: default_disabled_scripts(),
         }
     }
@@ -328,6 +347,10 @@ fn prefs_from_data(data: &Map<String, Value>) -> Prefs {
         ab_loop_auto_jump: as_bool_or(data, "abLoopAutoJump", defaults.ab_loop_auto_jump),
         pip_enabled: as_bool_or(data, "pipEnabled", defaults.pip_enabled),
         video_filter_enabled: as_bool_or(data, "videoFilterEnabled", defaults.video_filter_enabled),
+        live_record_quality: as_opt_string(data, "liveRecordQuality")
+            .and_then(|raw| normalize_live_record_quality(&raw))
+            .or(defaults.live_record_quality),
+        hide_live_gift_bar: as_bool_or(data, "hideLiveGiftBar", defaults.hide_live_gift_bar),
         disabled_scripts,
     }
 }
@@ -376,6 +399,7 @@ pub fn merge_prefs_patch(current: &Prefs, raw_json: &str) -> Result<Prefs, Strin
     patch_bool(obj, "abLoopAutoJump", &mut next.ab_loop_auto_jump);
     patch_bool(obj, "pipEnabled", &mut next.pip_enabled);
     patch_bool(obj, "videoFilterEnabled", &mut next.video_filter_enabled);
+    patch_bool(obj, "hideLiveGiftBar", &mut next.hide_live_gift_bar);
 
     patch_opt_string(obj, "saveDir", &mut next.save_dir);
     patch_opt_string(obj, "parseApi", &mut next.parse_api);
@@ -387,6 +411,19 @@ pub fn merge_prefs_patch(current: &Prefs, raw_json: &str) -> Result<Prefs, Strin
             Value::String(s) => {
                 if let Some(norm) = normalize_fullscreen_shortcut(s) {
                     next.fullscreen_shortcut = Some(norm);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(v) = obj.get("liveRecordQuality") {
+        match v {
+            Value::Null => next.live_record_quality = Some("origin".to_string()),
+            Value::String(s) if s.trim().is_empty() => next.live_record_quality = Some("origin".to_string()),
+            Value::String(s) => {
+                if let Some(norm) = normalize_live_record_quality(s) {
+                    next.live_record_quality = Some(norm);
                 }
             }
             _ => {}
@@ -894,12 +931,14 @@ mod tests {
             ab_loop_auto_jump: false,
             pip_enabled: true,
             video_filter_enabled: true,
+            live_record_quality: Some("uhd".to_string()),
+            hide_live_gift_bar: true,
             disabled_scripts: vec![],
         };
         write_prefs(&td.path, &p).unwrap();
         let stored = read_raw(&td);
         let root = stored.as_object().unwrap();
-        assert_eq!(root.len(), 16, "flat v1 stores schemaVersion plus the fifteen preference keys");
+        assert_eq!(root.len(), 18, "flat v1 stores schemaVersion plus the seventeen preference keys");
         assert_eq!(root["schemaVersion"], json!(PREFS_SCHEMA_VERSION));
         assert!(root.get("data").is_none(), "canonical storage is flat, not an envelope");
         assert_eq!(

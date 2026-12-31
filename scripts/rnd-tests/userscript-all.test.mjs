@@ -7,3 +7,4 @@ import './userscript-core.test.mjs';
 import './userscript-stress.test.mjs';
 import './userscript-im-export.test.mjs';
 import './userscript-im-video-fallback.test.mjs';
+import './userscript-live-record.test.mjs';

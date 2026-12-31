@@ -139,10 +139,11 @@
     { f: '10-frequenk-enhancer.user.js', label: '网页体验增强' },
     { f: '17-glass-nav.js', label: '隐藏左侧入口' },
     { f: '21-emoji-manager.js', label: '表情包管理' },
-    { f: '25-favorites-archive.user.js', label: '喜欢/收藏本地归档（只读）' },
+    { f: '25-favorites-archive.user.js', label: '喜欢/收藏归档' },
     { f: '26-im-batch-react.user.js', label: '私信批量表情回应' },
     { f: '27-im-chat-export.user.js', label: '私信聊天记录导出' },
-    { f: '28-im-video8-fallback.user.js', label: '私信视频卡片兜底' }
+    { f: '28-im-video8-fallback.user.js', label: '私信视频卡片兜底' },
+    { f: '29-live-record.user.js', label: '直播录制' }
   ];
 
   // Passive in-page Douyin /aweme/v1/web/ JSON capture (bounded LRU, zero active requests).
@@ -440,7 +441,7 @@
     }
     function isOwnNode(node) {
       if (!node || !node.closest) return false;
-      if (node.closest('#dwd-dock, #dwd-modal-fs-btn, #dwd-modal-dl-btn, #dwd-ab-btn, #dwd-pip-btn, #dwd-fullscreen-btn, #dwd-settings-panel, #dwd-ab-panel, #dwd-vf-panel, #dwd-dl-panel, #dq-emoji-manager-host, #dwd-fav-archive-host, #dwd-im-react-panel, #dwd-im-react-progress, #dwd-imexp-panel, #dwd-im-menu-ext')) return true;
+      if (node.closest('#dwd-dock, #dwd-modal-fs-btn, #dwd-modal-dl-btn, #dwd-ab-btn, #dwd-pip-btn, #dwd-fullscreen-btn, #dwd-settings-panel, #dwd-ab-panel, #dwd-vf-panel, #dwd-dl-panel, #dwd-live-rec-panel, #dwd-live-rec-toast, #dq-emoji-manager-host, #dwd-fav-archive-host, #dwd-im-react-panel, #dwd-im-react-progress, #dwd-imexp-panel, #dwd-im-menu-ext')) return true;
       if (node.closest('[title="保存当前作品（可选择内容）"], [title="功能开关"]')) return true;
       return false;
     }
@@ -586,11 +587,33 @@
       try { p = String(window.location && window.location.pathname || ''); } catch (e) {}
       return /^\/(jingxuan|search|user|chat)(\/|$)/.test(p);
     }
+    function isLiveRouteNow() {
+      var h = '', p = '', s = '';
+      try {
+        h = String(window.location && window.location.hostname || '');
+        p = String(window.location && window.location.pathname || '');
+        s = String(window.location && window.location.search || '');
+      } catch (e) {}
+      if (h === 'live.douyin.com') {
+        if (/^\/\d{4,}/.test(p)) return true;
+        return !!document.querySelector('[data-e2e="living-container"], #BottomLayout, .OperatingBarPluginContainer');
+      }
+      if (h === 'www.douyin.com') {
+        if (/[?&]live_web_rid=\d+/.test(s) || /^\/live(\/|$)/.test(p)) return true;
+        if (document.querySelector('[data-e2e="living-container"], .LivePlayer_LivingPlayer video, .xgplayer-live video')) return true;
+        var aw = document.querySelector('[data-e2e="feed-active-video"]');
+        if (aw && aw.querySelector && aw.querySelector("[data-e2e='feed-live'], .xgplayer-live, .LivePlayer_LivingPlayer")) return true;
+      }
+      return false;
+    }
     function hasActiveVideo(vw, vh) {
       if (isBrowseRoute()) return false;
       var p = '';
       try { p = String(window.location && window.location.pathname || ''); } catch (e) {}
+      var h = '';
+      try { h = String(window.location && window.location.hostname || ''); } catch (e) {}
       if (/^\/note(\/|$)/.test(p)) return true;
+      if (h === 'live.douyin.com' && /^\/\d{4,}/.test(p)) return true;
       var minArea = vw * vh * 0.16;
       var activeWrap = document.querySelector('[data-e2e="feed-active-video"]');
       if (activeWrap && styleVisible(activeWrap)) {
@@ -600,7 +623,7 @@
           if (ar.width >= 460 && ar.height >= 280 && (ar.width * ar.height) >= minArea && clippedRatio(ar, vw, vh) >= 0.3) return true;
         }
       }
-      var vids = document.querySelectorAll('.xgplayer video');
+      var vids = document.querySelectorAll('.xgplayer video, .douyin-player video');
       for (var i = 0; i < vids.length; i++) {
         var v = vids[i];
         if (!v.isConnected || !styleVisible(v)) continue;
@@ -647,6 +670,10 @@
         'html.dwd-mode-browse #dwd-dock { bottom: var(--dwd-dock-browse-bottom, 148px); }',
         'html.dwd-route-chat #dwd-dock { opacity: 0.30; }',
         'html.dwd-route-chat #dwd-dock:hover, html.dwd-route-chat #dwd-dock:focus-within, html.dwd-route-chat #dwd-dock.has-popup { opacity: 1; }',
+        'html.dwd-route-live #dwd-ab-btn, html.dwd-route-live #dwd-dl-btn, html.dwd-route-live #dwd-fav-btn, html.dwd-route-live #dwd-emoji-btn { display: none !important; }',
+        'html.dwd-hide-live-gift #BottomLayout, html.dwd-hide-live-gift [id*="BottomLayout"], html.dwd-hide-live-gift .OperatingBarPluginContainer, html.dwd-hide-live-gift #PlayerLayout + div:not(#BottomLayout):not(#RightPanelLayout) { display: none !important; height: 0 !important; min-height: 0 !important; max-height: 0 !important; padding: 0 !important; margin: 0 !important; overflow: hidden !important; }',
+        'html.dwd-hide-live-gift #LeftBackgroundLayout { padding-bottom: 0 !important; margin-bottom: 0 !important; }',
+        'html.dwd-hide-live-gift #LeftBackgroundLayout > #PlayerLayout { flex: 1 1 auto !important; min-height: 0 !important; }',
         'html.dwd-placement-modal #dwd-dock, html.dwd-opening-modal #dwd-dock, html.dwd-overlay-active #dwd-dock { display: none !important; }',
         'html.dwd-overlay-active .dwd-modal-bar-btn, html.dwd-overlay-active #dwd-ab-panel, html.dwd-overlay-active #dwd-vf-panel, html.dwd-overlay-active #dwd-settings-panel, html.dwd-overlay-active #dwd-dl-panel, html.dwd-overlay-active #dwd-dl-settings, html.dwd-overlay-active #dwd-fav-archive-host { display: none !important; }',
         '.dwd-dock-item {',
@@ -809,6 +836,9 @@
         try { pNow = String(window.location && window.location.pathname || ''); } catch (e) {}
         var isChatRoute = /^\/chat(\/|$)/.test(pNow);
         root.classList.toggle('dwd-route-chat', isChatRoute);
+        root.classList.toggle('dwd-route-live', isLiveRouteNow());
+        var hideGiftOn = !!(window.__DY_PREFS && window.__DY_PREFS.hideLiveGiftBar === true);
+        root.classList.toggle('dwd-hide-live-gift', hideGiftOn);
         if (isChatRoute && dockNode) dockNode.classList.add('is-compact');
         setVar('--dwd-dock-browse-bottom', isChatRoute ? 92 : 148);
         root.classList.toggle('dwd-modal-btn-raised', !!(isModal && modalBar && modalBar.raised));
@@ -1313,6 +1343,25 @@
     .dwd-set-shortcut-label { color: #eceef3; font-size: 13px; font-weight: 500; }
     .dwd-set-shortcut-desc { color: #8f94a3; font-size: 13px; margin-top: 2px; }
     .dwd-set-shortcut-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+    .dwd-set-page[data-page="general"] .dwd-set-section + .dwd-set-section { margin-top: 11px; padding-top: 10px; }
+    .dwd-set-page[data-page="general"] .dwd-set-section-title { margin: 0 0 6px; font-size: 12.5px; color: #b7bcc9; font-weight: 600; letter-spacing: .02em; }
+    .dwd-set-card { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border-radius: 10px; background: rgba(255, 255, 255, .035); border: 1px solid rgba(255, 255, 255, .06); }
+    .dwd-set-card-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; }
+    .dwd-set-card-row + .dwd-set-card-row { padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, .06); }
+    .dwd-set-card-copy { min-width: 0; }
+    .dwd-set-card-label { color: #eceef3; font-size: 12.5px; font-weight: 500; line-height: 1.3; }
+    .dwd-set-card-sub { color: #8b909f; font-size: 11.5px; line-height: 1.3; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dwd-set-hint-compact { margin: 4px 2px 0; color: #8f94a3; font-size: 11.5px; line-height: 1.35; }
+    .dwd-set-hint-compact:empty { display: none; margin: 0; }
+    .dwd-set-check-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 6px; }
+    .dwd-set-check-grid .dwd-set-check { min-height: 26px; padding: 3px 4px; gap: 7px; border-radius: 6px; }
+    .dwd-set-check-grid .dwd-set-check input[type="checkbox"] { width: 14px; height: 14px; }
+    .dwd-set-check-grid .dwd-set-check span { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dwd-set-page[data-page="general"] .dwd-set-btn { min-height: 32px; padding: 6px 10px; font-size: 12.5px; border-radius: 8px; }
+    .dwd-set-page[data-page="general"] .dwd-set-key { min-width: 64px; padding: 5px 9px; font-size: 12.5px; }
+    .dwd-set-page[data-page="general"] select.dwd-set-input { min-height: 30px; padding: 4px 8px; font-size: 12.5px; }
+    .dwd-set-foot-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+    .dwd-set-foot-row .dwd-set-note { margin: 0; font-size: 11.5px; flex: 1; min-width: 0; }
     .dwd-set-key {
       appearance: none; min-width: 76px; max-width: 168px; padding: 7px 10px; border-radius: 8px; cursor: pointer;
       border: 1px solid rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .055); color: #fff;
@@ -1630,6 +1679,7 @@
       tabsBar.appendChild(tb);
       var pg = mk('div', 'dwd-set-page');
       pg.id = 'dwd-set-page-' + t.id;
+      pg.setAttribute('data-page', t.id);
       pg.setAttribute('role', 'tabpanel');
       pg.setAttribute('data-active', t.id === activeTab ? 'true' : 'false');
       tb.setAttribute('aria-controls', pg.id);
@@ -1735,22 +1785,24 @@
       return btn;
     }
 
-    /* ---- 常规：原生全屏快捷键 + 启动脚本 ---- */
+    /* ---- 常规：紧凑卡片排版（基础设置 + 启动脚本 + 缓存管理） ---- */
     var general = pages.general;
-    var secShortcut = mk('section', 'dwd-set-section');
-    secShortcut.appendChild(mk('div', 'dwd-set-section-title', '无边框全屏'));
-    var shortcutRow = mk('div', 'dwd-set-shortcut');
-    var shortcutCopy = mk('div');
-    shortcutCopy.appendChild(mk('div', 'dwd-set-shortcut-label', '全屏快捷键'));
-    shortcutCopy.appendChild(mk('div', 'dwd-set-shortcut-desc', '按一次进入，再按一次退出'));
+    var secBasic = mk('section', 'dwd-set-section');
+    secBasic.appendChild(mk('div', 'dwd-set-section-title', '基础设置'));
+    var basicCard = mk('div', 'dwd-set-card');
+
+    var shortcutRow = mk('div', 'dwd-set-card-row');
+    var shortcutCopy = mk('div', 'dwd-set-card-copy');
+    shortcutCopy.appendChild(mk('div', 'dwd-set-card-label', '无边框全屏'));
+    shortcutCopy.appendChild(mk('div', 'dwd-set-card-sub', '点击键位录制，按一次切换'));
     var shortcutActions = mk('div', 'dwd-set-shortcut-actions');
     shortcutKeyBtn = button(currentShortcut(), 'dwd-set-key', function () {
       if (shortcutRecording) { paintShortcut(); setShortcutHint('已取消，保留 ' + currentShortcut() + '。', ''); }
       else startShortcutRecording();
     });
-    shortcutKeyBtn.title = '点击后按下新的全屏快捷键';
+    shortcutKeyBtn.title = '点击后按下新快捷键（F1–F24 可单用，字母/数字/Enter/空格需搭配 Ctrl 或 Alt）';
     shortcutResetBtn = button('默认', 'dwd-set-link', function () {
-      if (currentShortcut() === 'F11') { paintShortcut(); setShortcutHint('当前已经是默认快捷键 F11。', ''); return; }
+      if (currentShortcut() === 'F11') { paintShortcut(); setShortcutHint('当前已是默认 F11。', ''); return; }
       saveShortcut('F11');
     });
     shortcutResetBtn.title = '恢复默认快捷键 F11';
@@ -1758,28 +1810,93 @@
     shortcutActions.appendChild(shortcutResetBtn);
     shortcutRow.appendChild(shortcutCopy);
     shortcutRow.appendChild(shortcutActions);
-    secShortcut.appendChild(shortcutRow);
-    shortcutHintEl = mk('div', 'dwd-set-hint', '点击键位直接录制；F1–F24 可单用，字母、数字、Enter、空格需搭配 Ctrl 或 Alt。');
-    secShortcut.appendChild(shortcutHintEl);
+    basicCard.appendChild(shortcutRow);
+
+    var liveQualRow = mk('div', 'dwd-set-card-row');
+    var liveQualCopy = mk('div', 'dwd-set-card-copy');
+    liveQualCopy.appendChild(mk('div', 'dwd-set-card-label', '直播默认画质'));
+    liveQualCopy.appendChild(mk('div', 'dwd-set-card-sub', '一键开录自动选用，缺档顺延降级'));
+    var liveQualSel = document.createElement('select');
+    liveQualSel.className = 'dwd-set-input';
+    liveQualSel.style.cssText = 'width:auto;min-width:108px;flex:none;';
+    liveQualSel.title = '录制文件自动保存至下载目录的 DouyinLive 子文件夹';
+    [
+      { v: 'origin', t: '原画（默认）' },
+      { v: 'uhd', t: '蓝光' },
+      { v: 'hd', t: '超清' },
+      { v: 'sd', t: '高清' },
+      { v: 'ld', t: '标清' }
+    ].forEach(function (opt) {
+      var o = document.createElement('option');
+      o.value = opt.v;
+      o.textContent = opt.t;
+      liveQualSel.appendChild(o);
+    });
+    function readLiveQuality() {
+      var q = String((window.__DY_PREFS && window.__DY_PREFS.liveRecordQuality) || 'origin').trim().toLowerCase();
+      return /^(origin|uhd|hd|sd|ld)$/.test(q) ? q : 'origin';
+    }
+    liveQualSel.value = readLiveQuality();
+    var liveQualNote = mk('div', 'dwd-set-hint-compact', '');
+    liveQualSel.addEventListener('change', function () {
+      var nextQ = liveQualSel.value || 'origin';
+      if (typeof window.__dySetPrefs !== 'function') {
+        liveQualNote.textContent = '当前环境无法保存设置';
+        setTone(liveQualNote, 'error');
+        return;
+      }
+      var base = Object.assign({}, window.__DY_PREFS || {}, { liveRecordQuality: nextQ });
+      liveQualSel.disabled = true;
+      Promise.resolve().then(function () { return window.__dySetPrefs(JSON.stringify(base)); }).then(function (ok) {
+        liveQualSel.disabled = false;
+        if (ok === false) {
+          liveQualSel.value = readLiveQuality();
+          liveQualNote.textContent = '保存失败';
+          setTone(liveQualNote, 'error');
+          return;
+        }
+        window.__DY_PREFS = base;
+        try { window.dispatchEvent(new CustomEvent('dwd-live-quality-change', { detail: { quality: nextQ } })); } catch (e) {}
+        liveQualNote.textContent = '已保存默认画质，后续一键录制立即生效。';
+        setTone(liveQualNote, 'success');
+      }).catch(function (e) {
+        liveQualSel.disabled = false;
+        liveQualSel.value = readLiveQuality();
+        liveQualNote.textContent = '保存失败：' + ((e && e.message) || '未知错误');
+        setTone(liveQualNote, 'error');
+      });
+    });
+    liveQualRow.appendChild(liveQualCopy);
+    liveQualRow.appendChild(liveQualSel);
+    basicCard.appendChild(liveQualRow);
+
+    secBasic.appendChild(basicCard);
+    shortcutHintEl = mk('div', 'dwd-set-hint-compact', '');
+    secBasic.appendChild(shortcutHintEl);
+    secBasic.appendChild(liveQualNote);
     paintShortcut();
-    general.appendChild(secShortcut);
+    general.appendChild(secBasic);
 
     var secScripts = mk('section', 'dwd-set-section');
     secScripts.appendChild(mk('div', 'dwd-set-section-title', '启动脚本'));
+    var scriptGrid = mk('div', 'dwd-set-check-grid');
     var scriptDis = readDisabled();
     SCRIPT_OPTS.forEach(function (o) {
       var lr = mk('label', 'dwd-set-check');
+      lr.title = o.label;
       var cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.setAttribute('data-script', o.f);
       cb.checked = scriptDis.indexOf(o.f) < 0;
       lr.appendChild(cb);
       lr.appendChild(mk('span', '', o.label));
-      secScripts.appendChild(lr);
+      scriptGrid.appendChild(lr);
     });
-    var saveNote = mk('div', 'dwd-set-note', '保存后重启程序生效；启用即表示你自行遵守平台协议与法律，并自行承担相关风险。');
-    secScripts.appendChild(saveNote);
-    var saveBtn = button('保存脚本开关', 'dwd-set-btn dwd-set-btn-primary dwd-set-block dwd-set-actions', function () {
+    secScripts.appendChild(scriptGrid);
+    var scriptFoot = mk('div', 'dwd-set-foot-row');
+    var saveNote = mk('div', 'dwd-set-note', '保存后重启程序生效');
+    saveNote.title = '启用即表示你自行遵守平台协议与法律，并自行承担相关风险。';
+    var saveBtn = button('保存开关', 'dwd-set-btn dwd-set-btn-primary', function () {
       var list = [];
       [].slice.call(secScripts.querySelectorAll('input[data-script]')).forEach(function (b) { if (!b.checked) list.push(b.getAttribute('data-script')); });
       if (typeof window.__dySetPrefs !== 'function') {
@@ -1796,25 +1913,27 @@
           return;
         }
         window.__DY_PREFS = base;
-        saveNote.textContent = '已保存，重启程序后生效。';
+        saveNote.textContent = '已保存，重启后生效。';
         setTone(saveNote, 'success');
       }).catch(function (e) {
         saveNote.textContent = '保存失败：' + ((e && e.message) || '未知错误');
         setTone(saveNote, 'error');
       });
     });
-    secScripts.appendChild(saveBtn);
+    scriptFoot.appendChild(saveNote);
+    scriptFoot.appendChild(saveBtn);
+    secScripts.appendChild(scriptFoot);
     general.appendChild(secScripts);
 
     /* ---- 常规：缓存管理（安全清理可再生缓存） ---- */
     var secCache = mk('section', 'dwd-set-section');
     secCache.appendChild(mk('div', 'dwd-set-section-title', '缓存管理'));
     var cacheInfoEl = mk('div', 'dwd-set-note', '正在统计缓存大小…');
-    cacheInfoEl.style.marginTop = '0';
+    cacheInfoEl.style.cssText = 'margin-top:0;font-size:12px;';
+    cacheInfoEl.title = '仅清理可再生网页/代码/GPU 缓存与旧日志，不会清除登录状态、Cookie、收藏归档或脚本设置。';
     secCache.appendChild(cacheInfoEl);
-    secCache.appendChild(mk('div', 'dwd-set-hint', '仅清理可再生网页/代码/GPU 缓存与旧日志，不会清除登录状态、Cookie、收藏归档或脚本设置。'));
     var cacheActions = mk('div', 'dwd-set-row');
-    cacheActions.style.marginTop = '10px';
+    cacheActions.style.marginTop = '8px';
     var cacheConfirm = false;
     function fmtMb(bytes) {
       var b = Math.max(0, Number(bytes) || 0);
@@ -1827,11 +1946,10 @@
       }
       window.__dyGetCacheInfo().then(function (res) {
         if (!res || !res.ok) { cacheInfoEl.textContent = '读取缓存大小失败。'; return; }
-        var msg = '可清理缓存：' + fmtMb(res.cleanableBytes) + '　｜　data 总大小：' + fmtMb(res.dataBytes);
+        var msg = '可清理：' + fmtMb(res.cleanableBytes) + ' ｜ data：' + fmtMb(res.dataBytes);
         if (typeof res.lastCleanedBytes === 'number' && res.lastCleanedBytes > 0) {
-          msg += '\n上次清理释放：' + fmtMb(res.lastCleanedBytes);
+          msg += '（上次释放 ' + fmtMb(res.lastCleanedBytes) + '）';
         }
-        cacheInfoEl.style.whiteSpace = 'pre-line';
         cacheInfoEl.textContent = msg;
       }).catch(function () {
         cacheInfoEl.textContent = '读取缓存大小失败。';
@@ -1872,6 +1990,7 @@
         setTone(cacheInfoEl, 'error');
       });
     });
+    cacheCleanBtn.title = '仅清理可再生网页/代码/GPU 缓存与旧日志，保留登录态、Cookie 与设置';
     var cacheCancelBtn = button('取消', 'dwd-set-btn dwd-set-btn-ghost', function () {
       cacheConfirm = false;
       cacheCleanBtn.textContent = '重启并清理缓存';
@@ -2540,6 +2659,53 @@
       });
     });
 
+    var giftRow = mk('div', 'dwd-set-enh-row');
+    var giftLabel = document.createElement('label');
+    var giftCb = document.createElement('input');
+    giftCb.type = 'checkbox';
+    giftCb.setAttribute('data-hide-live-gift', '1');
+    giftCb.checked = !!(window.__DY_PREFS && window.__DY_PREFS.hideLiveGiftBar === true);
+    giftCb.title = '纯 CSS 隐藏直播间底部礼物栏，上方视频自动扩展填充，不影响右侧评论输入框';
+    giftLabel.appendChild(giftCb);
+    giftLabel.appendChild(mk('span', '', '隐藏直播间礼物栏'));
+    giftRow.appendChild(giftLabel);
+    var giftMsg = mk('div', 'dwd-set-ab-msg');
+    enhance.appendChild(giftRow);
+    enhance.appendChild(giftMsg);
+    giftCb.addEventListener('change', function () {
+      var want = giftCb.checked;
+      giftCb.disabled = true;
+      giftMsg.classList.remove('is-show');
+      if (document.documentElement) {
+        document.documentElement.classList.toggle('dwd-hide-live-gift', want);
+      }
+      if (typeof window.__dySetPrefs !== 'function') {
+        giftCb.disabled = false;
+        return;
+      }
+      var base = Object.assign({}, window.__DY_PREFS || {}, { hideLiveGiftBar: want });
+      Promise.resolve().then(function () { return window.__dySetPrefs(JSON.stringify(base)); }).then(function (ok) {
+        giftCb.disabled = false;
+        if (ok === false) {
+          giftCb.checked = !want;
+          if (document.documentElement) document.documentElement.classList.toggle('dwd-hide-live-gift', !want);
+          giftMsg.textContent = '保存失败';
+          giftMsg.classList.add('is-show');
+          return;
+        }
+        window.__DY_PREFS = base;
+        if (window.__DWD_FLOAT_LAYOUT__ && typeof window.__DWD_FLOAT_LAYOUT__.sync === 'function') {
+          window.__DWD_FLOAT_LAYOUT__.sync(true);
+        }
+      }).catch(function (e) {
+        giftCb.checked = !want;
+        giftCb.disabled = false;
+        if (document.documentElement) document.documentElement.classList.toggle('dwd-hide-live-gift', !want);
+        giftMsg.textContent = '保存失败：' + ((e && e.message) || '未知错误');
+        giftMsg.classList.add('is-show');
+      });
+    });
+
     /* ---- 私信工具（批量表情回应 / 聊天记录导出）常用设置子页 ---- */
     function openImToolsSubpage() {
       var brApi = window.__DWD_IM_BATCH_REACT__;
@@ -2940,6 +3106,9 @@
       if (!server || typeof server !== 'object') return;
       var merged = Object.assign({}, window.__DY_PREFS || {}, server);
       window.__DY_PREFS = merged;
+      if (document.documentElement) {
+        document.documentElement.classList.toggle('dwd-hide-live-gift', merged.hideLiveGiftBar === true);
+      }
       window.dispatchEvent(new CustomEvent('dwd-prefs-refreshed', { detail: merged }));
     }).catch(function () {});
   })();
