@@ -13,7 +13,11 @@ static PREFS_IO_LOCK: Mutex<()> = Mutex::new(());
 
 pub const DEFAULT_PARSE_API: &str = "https://parse.rcuts.com:8443/v1/parse";
 pub const PREFS_SCHEMA_VERSION: u64 = 1;
-const KNOWN_PREF_KEYS: [&str; 17] = [
+pub const DEFAULT_ACCOUNT_ID: &str = "default";
+pub const DEFAULT_ACCOUNT_NAME: &str = "默认账号";
+const MAX_ACCOUNTS: usize = 20;
+const MAX_ACCOUNT_NAME_CHARS: usize = 32;
+const KNOWN_PREF_KEYS: [&str; 19] = [
     "media",
     "music",
     "cover",
@@ -31,7 +35,186 @@ const KNOWN_PREF_KEYS: [&str; 17] = [
     "videoFilterEnabled",
     "liveRecordQuality",
     "hideLiveGiftBar",
+    "accounts",
+    "activeAccountId",
 ];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "profileName")]
+    pub profile_name: String,
+}
+
+pub fn default_accounts() -> Vec<AccountEntry> {
+    vec![AccountEntry {
+        id: DEFAULT_ACCOUNT_ID.to_string(),
+        name: DEFAULT_ACCOUNT_NAME.to_string(),
+        profile_name: String::new(),
+    }]
+}
+
+fn sanitize_account_name(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(MAX_ACCOUNT_NAME_CHARS)
+        .collect()
+}
+
+fn is_valid_profile_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 48
+        && !s.eq_ignore_ascii_case("default")
+        && s.starts_with("dwd_")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub fn normalize_accounts(raw: Vec<AccountEntry>) -> Vec<AccountEntry> {
+    let mut default_name = DEFAULT_ACCOUNT_NAME.to_string();
+    let mut others: Vec<AccountEntry> = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    seen_ids.insert(DEFAULT_ACCOUNT_ID.to_string());
+
+    for entry in raw {
+        let id = entry.id.trim().to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let clean_name = sanitize_account_name(&entry.name);
+        if id == DEFAULT_ACCOUNT_ID {
+            if !clean_name.is_empty() {
+                default_name = clean_name;
+            }
+            continue;
+        }
+        if !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        let name = if clean_name.is_empty() {
+            id.clone()
+        } else {
+            clean_name
+        };
+        let pn = entry.profile_name.trim().to_string();
+        let profile_name = if is_valid_profile_name(&pn) {
+            pn
+        } else {
+            let safe_id: String = id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .take(36)
+                .collect();
+            format!(
+                "dwd_acct_{}",
+                if safe_id.is_empty() { "u" } else { &safe_id }
+            )
+        };
+        others.push(AccountEntry {
+            id,
+            name,
+            profile_name,
+        });
+        if others.len() >= MAX_ACCOUNTS - 1 {
+            break;
+        }
+    }
+
+    let mut out = Vec::with_capacity(1 + others.len());
+    out.push(AccountEntry {
+        id: DEFAULT_ACCOUNT_ID.to_string(),
+        name: default_name,
+        profile_name: String::new(),
+    });
+    out.extend(others);
+    out
+}
+
+pub fn normalize_active_account_id(accounts: &[AccountEntry], active: &str) -> String {
+    let trimmed = active.trim();
+    if accounts.iter().any(|a| a.id == trimmed) {
+        trimmed.to_string()
+    } else {
+        DEFAULT_ACCOUNT_ID.to_string()
+    }
+}
+
+pub fn active_profile_name(prefs: &Prefs) -> String {
+    prefs
+        .accounts
+        .iter()
+        .find(|a| a.id == prefs.active_account_id)
+        .map(|a| a.profile_name.clone())
+        .unwrap_or_default()
+}
+
+pub fn add_account(prefs: &mut Prefs, raw_name: &str) -> Result<AccountEntry, String> {
+    let name = sanitize_account_name(raw_name);
+    if name.is_empty() {
+        return Err("账号备注名不能为空".to_string());
+    }
+    if prefs.accounts.len() >= MAX_ACCOUNTS {
+        return Err(format!("最多支持 {MAX_ACCOUNTS} 个账号"));
+    }
+    let base_ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut id = format!("acct_{base_ts}");
+    let mut suffix = 1u32;
+    while prefs.accounts.iter().any(|a| a.id == id) {
+        id = format!("acct_{base_ts}_{suffix}");
+        suffix += 1;
+    }
+    let entry = AccountEntry {
+        profile_name: format!("dwd_{id}"),
+        id,
+        name,
+    };
+    prefs.accounts.push(entry.clone());
+    Ok(entry)
+}
+
+pub fn rename_account(prefs: &mut Prefs, id: &str, raw_name: &str) -> Result<AccountEntry, String> {
+    let name = sanitize_account_name(raw_name);
+    if name.is_empty() {
+        return Err("账号备注名不能为空".to_string());
+    }
+    let target = id.trim();
+    let Some(entry) = prefs.accounts.iter_mut().find(|a| a.id == target) else {
+        return Err("未找到目标账号".to_string());
+    };
+    entry.name = name;
+    Ok(entry.clone())
+}
+
+pub fn switch_account(prefs: &mut Prefs, id: &str) -> Result<AccountEntry, String> {
+    let target = id.trim();
+    let Some(entry) = prefs.accounts.iter().find(|a| a.id == target).cloned() else {
+        return Err("未找到目标账号".to_string());
+    };
+    prefs.active_account_id = entry.id.clone();
+    Ok(entry)
+}
+
+pub fn delete_account(prefs: &mut Prefs, id: &str) -> Result<(AccountEntry, bool), String> {
+    let target = id.trim();
+    if target == DEFAULT_ACCOUNT_ID {
+        return Err("默认账号不可删除".to_string());
+    }
+    let Some(pos) = prefs.accounts.iter().position(|a| a.id == target) else {
+        return Err("未找到目标账号".to_string());
+    };
+    let removed = prefs.accounts.remove(pos);
+    let was_active = prefs.active_account_id == removed.id;
+    if was_active {
+        prefs.active_account_id = DEFAULT_ACCOUNT_ID.to_string();
+    }
+    Ok((removed, was_active))
+}
 
 pub fn normalize_live_record_quality(raw: &str) -> Option<String> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -156,6 +339,9 @@ pub struct Prefs {
     pub live_record_quality: Option<String>,
     #[serde(rename = "hideLiveGiftBar")]
     pub hide_live_gift_bar: bool,
+    pub accounts: Vec<AccountEntry>,
+    #[serde(rename = "activeAccountId")]
+    pub active_account_id: String,
     pub disabled_scripts: Vec<String>,
 }
 
@@ -178,6 +364,8 @@ impl Default for Prefs {
             video_filter_enabled: false,
             live_record_quality: Some("origin".to_string()),
             hide_live_gift_bar: false,
+            accounts: default_accounts(),
+            active_account_id: DEFAULT_ACCOUNT_ID.to_string(),
             disabled_scripts: default_disabled_scripts(),
         }
     }
@@ -351,6 +539,23 @@ fn prefs_from_data(data: &Map<String, Value>) -> Prefs {
             .and_then(|raw| normalize_live_record_quality(&raw))
             .or(defaults.live_record_quality),
         hide_live_gift_bar: as_bool_or(data, "hideLiveGiftBar", defaults.hide_live_gift_bar),
+        accounts: {
+            let parsed = data
+                .get("accounts")
+                .and_then(|v| serde_json::from_value::<Vec<AccountEntry>>(v.clone()).ok())
+                .unwrap_or_else(default_accounts);
+            normalize_accounts(parsed)
+        },
+        active_account_id: {
+            let parsed_accounts = data
+                .get("accounts")
+                .and_then(|v| serde_json::from_value::<Vec<AccountEntry>>(v.clone()).ok())
+                .map(normalize_accounts)
+                .unwrap_or_else(default_accounts);
+            let raw_active = as_opt_string(data, "activeAccountId")
+                .unwrap_or_else(|| DEFAULT_ACCOUNT_ID.to_string());
+            normalize_active_account_id(&parsed_accounts, &raw_active)
+        },
         disabled_scripts,
     }
 }
@@ -428,6 +633,17 @@ pub fn merge_prefs_patch(current: &Prefs, raw_json: &str) -> Result<Prefs, Strin
             }
             _ => {}
         }
+    }
+
+    if let Some(v) = obj.get("accounts") {
+        if let Ok(parsed) = serde_json::from_value::<Vec<AccountEntry>>(v.clone()) {
+            next.accounts = normalize_accounts(parsed);
+            next.active_account_id =
+                normalize_active_account_id(&next.accounts, &next.active_account_id);
+        }
+    }
+    if let Some(Value::String(s)) = obj.get("activeAccountId") {
+        next.active_account_id = normalize_active_account_id(&next.accounts, s);
     }
 
     if let Some(Value::Array(items)) = obj.get("disabled_scripts") {
@@ -933,12 +1149,14 @@ mod tests {
             video_filter_enabled: true,
             live_record_quality: Some("uhd".to_string()),
             hide_live_gift_bar: true,
+            accounts: default_accounts(),
+            active_account_id: DEFAULT_ACCOUNT_ID.to_string(),
             disabled_scripts: vec![],
         };
         write_prefs(&td.path, &p).unwrap();
         let stored = read_raw(&td);
         let root = stored.as_object().unwrap();
-        assert_eq!(root.len(), 18, "flat v1 stores schemaVersion plus the seventeen preference keys");
+        assert_eq!(root.len(), 20, "flat v1 stores schemaVersion plus the nineteen preference keys");
         assert_eq!(root["schemaVersion"], json!(PREFS_SCHEMA_VERSION));
         assert!(root.get("data").is_none(), "canonical storage is flat, not an envelope");
         assert_eq!(
@@ -1320,5 +1538,59 @@ mod tests {
         let after = inspect_cache(&data, &prof);
         assert_eq!(after.cleanable_bytes, 0);
         assert_eq!(after.last_cleaned_bytes, Some(8 * 1024 + 512));
+    }
+
+    #[test]
+    fn accounts_crud_and_legacy_fallback() {
+        let mut p = Prefs::default();
+        assert_eq!(p.accounts.len(), 1);
+        assert_eq!(p.accounts[0].id, DEFAULT_ACCOUNT_ID);
+        assert_eq!(p.accounts[0].profile_name, "");
+        assert_eq!(p.active_account_id, DEFAULT_ACCOUNT_ID);
+        assert_eq!(active_profile_name(&p), "");
+
+        assert!(add_account(&mut p, "   ").is_err());
+        let a2 = add_account(&mut p, "  工作号  ").unwrap();
+        assert_eq!(a2.name, "工作号");
+        assert!(a2.profile_name.starts_with("dwd_acct_"));
+        assert!(a2.profile_name.is_ascii());
+
+        let renamed = rename_account(&mut p, &a2.id, "备用大号").unwrap();
+        assert_eq!(renamed.name, "备用大号");
+        assert!(rename_account(&mut p, &a2.id, "  ").is_err());
+
+        let switched = switch_account(&mut p, &a2.id).unwrap();
+        assert_eq!(switched.id, a2.id);
+        assert_eq!(p.active_account_id, a2.id);
+        assert_eq!(active_profile_name(&p), a2.profile_name);
+        assert!(switch_account(&mut p, "nonexistent").is_err());
+
+        assert!(delete_account(&mut p, DEFAULT_ACCOUNT_ID).is_err());
+        let (removed, was_active) = delete_account(&mut p, &a2.id).unwrap();
+        assert_eq!(removed.id, a2.id);
+        assert!(was_active);
+        assert_eq!(p.active_account_id, DEFAULT_ACCOUNT_ID);
+        assert_eq!(p.accounts.len(), 1);
+
+        // Legacy config without accounts/activeAccountId or with invalid activeAccountId falls back cleanly
+        let legacy: Map<String, Value> = serde_json::from_value(json!({
+            "media": true,
+            "activeAccountId": "ghost_id"
+        }))
+        .unwrap();
+        let loaded = prefs_from_data(&legacy);
+        assert_eq!(loaded.accounts.len(), 1);
+        assert_eq!(loaded.accounts[0].id, DEFAULT_ACCOUNT_ID);
+        assert_eq!(loaded.active_account_id, DEFAULT_ACCOUNT_ID);
+
+        // Invalid profile names (traversal / Default) and duplicate IDs are sanitized
+        let dirty = normalize_accounts(vec![
+            AccountEntry { id: "a1".into(), name: "  <script>测试超长备注名123456789012345678901234567890".into(), profile_name: "../Default".into() },
+            AccountEntry { id: "a1".into(), name: "dup".into(), profile_name: "dwd_dup".into() },
+        ]);
+        assert_eq!(dirty.len(), 2);
+        assert_eq!(dirty[0].id, DEFAULT_ACCOUNT_ID);
+        assert!(dirty[1].profile_name.starts_with("dwd_acct_"));
+        assert_eq!(dirty[1].name.chars().count(), MAX_ACCOUNT_NAME_CHARS);
     }
 }

@@ -1362,6 +1362,20 @@
     .dwd-set-page[data-page="general"] select.dwd-set-input { min-height: 30px; padding: 4px 8px; font-size: 12.5px; }
     .dwd-set-foot-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
     .dwd-set-foot-row .dwd-set-note { margin: 0; font-size: 11.5px; flex: 1; min-width: 0; }
+    .dwd-acct-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; }
+    .dwd-acct-row + .dwd-acct-row { padding-top: 7px; border-top: 1px solid rgba(255, 255, 255, .06); }
+    .dwd-acct-info { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+    .dwd-acct-name { color: #f0f2f7; font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dwd-acct-badge { flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600; background: rgba(254, 44, 85, .20); color: #ff6b88; }
+    .dwd-acct-ops { display: flex; align-items: center; gap: 4px; flex: none; }
+    .dwd-acct-op { appearance: none; border: 0; padding: 4px 7px; border-radius: 6px; cursor: pointer; font-size: 11.5px; line-height: 1.2; background: rgba(255, 255, 255, .08); color: #d9dce6; transition: background-color .12s, color .12s; }
+    .dwd-acct-op:hover { background: rgba(255, 255, 255, .15); color: #fff; }
+    .dwd-acct-op.is-primary { background: rgba(254, 44, 85, .22); color: #ff7a95; }
+    .dwd-acct-op.is-primary:hover { background: #fe2c55; color: #fff; }
+    .dwd-acct-op.is-danger { background: rgba(180, 35, 62, .25); color: #ff94a8; }
+    .dwd-acct-op.is-danger:hover { background: #b4233e; color: #fff; }
+    .dwd-acct-inline { display: flex; align-items: center; gap: 6px; width: 100%; }
+    .dwd-acct-inline .dwd-set-input { flex: 1; min-width: 0; min-height: 28px; padding: 4px 8px; font-size: 12px; }
     .dwd-set-key {
       appearance: none; min-width: 76px; max-width: 168px; padding: 7px 10px; border-radius: 8px; cursor: pointer;
       border: 1px solid rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .055); color: #fff;
@@ -2937,8 +2951,188 @@
       upSkip.style.display = pendingUp.signed === false ? 'none' : '';
     }
 
-    /* ---- 账号：高敏感 Cookie 导出 ---- */
+    /* ---- 账号：多账号管理（独立 Profile） + 高敏感 Cookie 导出 ---- */
     var account = pages.account;
+    var acctSection = mk('section', 'dwd-set-section');
+    acctSection.appendChild(mk('div', 'dwd-set-section-title', '多账号管理'));
+    var acctCard = mk('div', 'dwd-set-card');
+    var acctMsg = mk('div', 'dwd-set-hint-compact', '');
+    var acctAddWrap = mk('div', 'dwd-acct-inline');
+    acctAddWrap.style.cssText = 'display:none;margin-top:8px;';
+    var acctAddInput = makeSubInput('text', '', '', '输入账号备注名（如：小号）');
+    acctAddInput.maxLength = 32;
+    var acctAddOk = button('添加', 'dwd-acct-op is-primary', function () {});
+    var acctAddCancel = button('取消', 'dwd-acct-op', function () {
+      acctAddWrap.style.display = 'none';
+      acctAddInput.value = '';
+      acctAddBtn.style.display = '';
+    });
+    acctAddWrap.appendChild(acctAddInput);
+    acctAddWrap.appendChild(acctAddOk);
+    acctAddWrap.appendChild(acctAddCancel);
+
+    var acctAddBtn = button('+ 添加账号', 'dwd-set-btn dwd-set-btn-secondary dwd-set-block', function () {
+      acctAddBtn.style.display = 'none';
+      acctAddWrap.style.display = 'flex';
+      acctAddInput.focus();
+    });
+    acctAddBtn.style.cssText = 'margin-top:8px;min-height:32px;padding:6px 10px;font-size:12.5px;';
+
+    var acctListState = (window.__DY_PREFS && Array.isArray(window.__DY_PREFS.accounts) && window.__DY_PREFS.accounts.length)
+      ? window.__DY_PREFS.accounts.slice()
+      : [{ id: 'default', name: '默认账号', profileName: '' }];
+    var acctActiveId = (window.__DY_PREFS && window.__DY_PREFS.activeAccountId) || 'default';
+    var acctBusy = false;
+
+    function setAcctMsg(txt, tone) {
+      acctMsg.textContent = txt || '';
+      setTone(acctMsg, tone || '');
+    }
+
+    function syncAcctState(res) {
+      if (!res) return;
+      if (Array.isArray(res.accounts) && res.accounts.length) acctListState = res.accounts.slice();
+      if (typeof res.activeAccountId === 'string' && res.activeAccountId) acctActiveId = res.activeAccountId;
+      if (window.__DY_PREFS) {
+        window.__DY_PREFS.accounts = acctListState.slice();
+        window.__DY_PREFS.activeAccountId = acctActiveId;
+      }
+    }
+
+    function renderAccountList() {
+      acctCard.textContent = '';
+      acctListState.forEach(function (item) {
+        var isActive = item.id === acctActiveId;
+        var isDefault = item.id === 'default';
+        var row = mk('div', 'dwd-acct-row');
+        var info = mk('div', 'dwd-acct-info');
+        var nameEl = mk('span', 'dwd-acct-name', item.name || item.id);
+        nameEl.title = item.name || item.id;
+        info.appendChild(nameEl);
+        if (isActive) info.appendChild(mk('span', 'dwd-acct-badge', '当前'));
+        var ops = mk('div', 'dwd-acct-ops');
+
+        if (!isActive) {
+          var swBtn = button('切换', 'dwd-acct-op is-primary', function () {
+            if (acctBusy || typeof window.__dyAccount !== 'function') return;
+            acctBusy = true;
+            setAcctMsg('正在切换到「' + (item.name || item.id) + '」…', '');
+            window.__dyAccount('switch', { id: item.id }).then(function (res) {
+              acctBusy = false;
+              syncAcctState(res);
+              renderAccountList();
+            }).catch(function (e) {
+              acctBusy = false;
+              setAcctMsg('切换失败：' + ((e && e.message) || '未知错误'), 'error');
+            });
+          });
+          ops.appendChild(swBtn);
+        }
+
+        var renBtn = button('改名', 'dwd-acct-op', function () {
+          if (acctBusy) return;
+          row.textContent = '';
+          var ed = mk('div', 'dwd-acct-inline');
+          var inp = makeSubInput('text', '', item.name || '', '新备注名');
+          inp.maxLength = 32;
+          var saveR = button('保存', 'dwd-acct-op is-primary', function () {
+            var nextName = String(inp.value || '').trim();
+            if (!nextName) { setAcctMsg('备注名不能为空', 'error'); return; }
+            if (typeof window.__dyAccount !== 'function') return;
+            acctBusy = true;
+            window.__dyAccount('rename', { id: item.id, name: nextName }).then(function (res) {
+              acctBusy = false;
+              syncAcctState(res);
+              setAcctMsg('已重命名为「' + nextName + '」', 'success');
+              renderAccountList();
+            }).catch(function (e) {
+              acctBusy = false;
+              setAcctMsg('重命名失败：' + ((e && e.message) || '未知错误'), 'error');
+            });
+          });
+          var cancelR = button('取消', 'dwd-acct-op', function () { renderAccountList(); });
+          inp.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Enter') saveR.click();
+            else if (ev.key === 'Escape') cancelR.click();
+          });
+          ed.appendChild(inp);
+          ed.appendChild(saveR);
+          ed.appendChild(cancelR);
+          row.appendChild(ed);
+          inp.focus();
+          inp.select();
+        });
+        ops.appendChild(renBtn);
+
+        if (!isDefault) {
+          var delArmed = false;
+          var delBtn = button('删除', 'dwd-acct-op', function () {
+            if (acctBusy || typeof window.__dyAccount !== 'function') return;
+            if (!delArmed) {
+              delArmed = true;
+              delBtn.textContent = '确认删除?';
+              delBtn.classList.add('is-danger');
+              return;
+            }
+            acctBusy = true;
+            setAcctMsg('正在删除「' + (item.name || item.id) + '」…', '');
+            window.__dyAccount('delete', { id: item.id }).then(function (res) {
+              acctBusy = false;
+              syncAcctState(res);
+              setAcctMsg(res && res.switchedToDefault ? '已删除并切回默认账号' : '已删除账号', 'success');
+              renderAccountList();
+            }).catch(function (e) {
+              acctBusy = false;
+              setAcctMsg('删除失败：' + ((e && e.message) || '未知错误'), 'error');
+              renderAccountList();
+            });
+          });
+          ops.appendChild(delBtn);
+        }
+
+        row.appendChild(info);
+        row.appendChild(ops);
+        acctCard.appendChild(row);
+      });
+    }
+
+    acctAddOk.addEventListener('click', function () {
+      var name = String(acctAddInput.value || '').trim();
+      if (!name) { setAcctMsg('请输入账号备注名', 'error'); return; }
+      if (acctBusy || typeof window.__dyAccount !== 'function') return;
+      acctBusy = true;
+      window.__dyAccount('add', { name: name }).then(function (res) {
+        acctBusy = false;
+        syncAcctState(res);
+        acctAddInput.value = '';
+        acctAddWrap.style.display = 'none';
+        acctAddBtn.style.display = '';
+        setAcctMsg('已添加「' + name + '」，点击「切换」即可扫码登录。', 'success');
+        renderAccountList();
+      }).catch(function (e) {
+        acctBusy = false;
+        setAcctMsg('添加失败：' + ((e && e.message) || '未知错误'), 'error');
+      });
+    });
+    acctAddInput.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') acctAddOk.click();
+      else if (ev.key === 'Escape') acctAddCancel.click();
+    });
+
+    renderAccountList();
+    if (typeof window.__dyAccount === 'function') {
+      window.__dyAccount('list', {}).then(function (res) {
+        syncAcctState(res);
+        renderAccountList();
+      }).catch(function () {});
+    }
+
+    acctSection.appendChild(acctCard);
+    acctSection.appendChild(acctAddBtn);
+    acctSection.appendChild(acctAddWrap);
+    acctSection.appendChild(acctMsg);
+    account.appendChild(acctSection);
+
     var cookieSection = mk('section', 'dwd-set-section');
     cookieSection.appendChild(mk('div', 'dwd-set-section-title', '账号登录 Cookie'));
     var cookieWarn = mk('div', 'dwd-set-warning', '⚠ 警示：Cookie 等同当前抖音账号的登录凭据，可绕过密码直接访问账号。仅限你本人登录的账号使用；切勿发给任何人、粘贴到不可信网站或脚本、截屏或留存在共享电脑上。复制后请尽快清除剪贴板，用毕关闭面板。');

@@ -52,6 +52,7 @@ const WINDOW_TITLE: PCWSTR = w!("抖音（非官方）");
 const TARGET_URL: &str = "https://www.douyin.com/?recommend=1";
 const WM_APP_POST_JSON: u32 = WM_APP + 1;
 const WM_APP_PIP_WHEEL: u32 = WM_APP + 2;
+const WM_DWD_SWITCH_ACCOUNT: u32 = WM_APP + 21;
 const PIP_PIN_TIMER_ID: usize = 0x4450;
 const PIP_PIN_MAX_HOLD_MS: u64 = 8000;
 const PIP_PIN_RELEASE_GRACE_MS: u64 = 1200;
@@ -717,9 +718,12 @@ fn show_userscripts_missing_dialog(data_dir: &Path, reason: &str) {
 
 struct AppState {
     hwnd: HWND,
+    app_dir: PathBuf,
     data_dir: PathBuf,
+    profile_dir: PathBuf,
     prefs: Arc<Mutex<prefs::Prefs>>,
     init_script: RefCell<Option<std::thread::JoinHandle<String>>>,
+    environment: RefCell<Option<ICoreWebView2Environment>>,
     controller: RefCell<Option<ICoreWebView2Controller>>,
     webview: RefCell<Option<ICoreWebView2>>,
     fullscreen_backup: RefCell<Option<FullscreenBackup>>,
@@ -746,6 +750,64 @@ struct HttpReq {
     #[serde(rename = "responseType")]
     response_type: Option<String>,
     timeout: Option<u64>,
+}
+
+struct SwitchAccountPayload {
+    profile_name: String,
+    cleanup_profile: Option<String>,
+}
+
+fn post_switch_account(hwnd: HWND, profile_name: String, cleanup_profile: Option<String>) {
+    let boxed = Box::new(SwitchAccountPayload {
+        profile_name,
+        cleanup_profile,
+    });
+    let ptr = Box::into_raw(boxed) as isize;
+    if unsafe { PostMessageW(Some(hwnd), WM_DWD_SWITCH_ACCOUNT, WPARAM(0), LPARAM(ptr)) }.is_err() {
+        unsafe {
+            drop(Box::from_raw(ptr as *mut SwitchAccountPayload));
+        }
+    }
+}
+
+fn is_safe_removable_profile_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.len() > 48 {
+        return false;
+    }
+    if trimmed.eq_ignore_ascii_case("default") || trimmed.contains("..") {
+        return false;
+    }
+    if !trimmed.starts_with("dwd_") {
+        return false;
+    }
+    trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn cleanup_profile_dir_async(profile_dir: PathBuf, data_dir: PathBuf, profile_name: String, delay_ms: u64) {
+    if !is_safe_removable_profile_name(&profile_name) {
+        if !profile_name.trim().is_empty() {
+            prefs::log_line(
+                &data_dir,
+                &format!("[account] refused unsafe profile dir cleanup: {profile_name}"),
+            );
+        }
+        return;
+    }
+    std::thread::spawn(move || {
+        if delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+        }
+        let target = profile_dir.join("EBWebView").join(&profile_name);
+        if target.exists() {
+            match fs::remove_dir_all(&target) {
+                Ok(()) => prefs::log_line(&data_dir, &format!("[account] cleaned profile dir {}", profile_name)),
+                Err(e) => prefs::log_line(&data_dir, &format!("[account] skip profile dir cleanup {}: {e}", profile_name)),
+            }
+        }
+    });
 }
 
 fn post_json_to_ui(hwnd_raw: usize, val: Value) {
@@ -1317,6 +1379,12 @@ fn build_init_script(
     var map = { start: 'liveRecStart', stop: 'liveRecStop', status: 'liveRecStatus', openDir: 'liveRecOpenDir' };
     var t = map[String(action || '')];
     if (!t) return Promise.reject(new Error('unknown liveRec action'));
+    return rpc(t, payload || {});
+  };
+  window.__dyAccount = function(action, payload) {
+    var map = { list: 'accountList', add: 'accountAdd', rename: 'accountRename', switch: 'accountSwitch', delete: 'accountDelete' };
+    var t = map[String(action || '')];
+    if (!t) return Promise.reject(new Error('unknown account action'));
     return rpc(t, payload || {});
   };
   function shortcutFromEvent(e) {
@@ -1919,6 +1987,184 @@ fn handle_web_message(state: &Rc<AppState>, source: &str, raw: &str) {
                 copy_douyin_cookies_to_clipboard(wv, state.hwnd, rpc_id);
             }
         }
+        "accountList" => {
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                let guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
+                send_rpc_reply(
+                    wv,
+                    rpc_id,
+                    true,
+                    json!({
+                        "ok": true,
+                        "accounts": guard.accounts,
+                        "activeAccountId": guard.active_account_id,
+                    }),
+                );
+            }
+        }
+        "accountAdd" => {
+            let name = msg
+                .get("payload")
+                .and_then(|v| v.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let res = {
+                let mut guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
+                match prefs::add_account(&mut guard, name) {
+                    Ok(entry) => {
+                        if let Err(e) = prefs::write_prefs(&state.data_dir, &guard) {
+                            Err(format!("保存账号列表失败: {e}"))
+                        } else {
+                            prefs::log_line(&state.data_dir, &format!("[account] added id={} profile={}", entry.id, entry.profile_name));
+                            Ok(json!({
+                                "ok": true,
+                                "account": entry,
+                                "accounts": guard.accounts,
+                                "activeAccountId": guard.active_account_id,
+                            }))
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            };
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                match res {
+                    Ok(v) => send_rpc_reply(wv, rpc_id, true, v),
+                    Err(e) => send_rpc_reply(wv, rpc_id, false, json!(e)),
+                }
+            }
+        }
+        "accountRename" => {
+            let id = msg
+                .get("payload")
+                .and_then(|v| v.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let name = msg
+                .get("payload")
+                .and_then(|v| v.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let res = {
+                let mut guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
+                match prefs::rename_account(&mut guard, id, name) {
+                    Ok(entry) => {
+                        if let Err(e) = prefs::write_prefs(&state.data_dir, &guard) {
+                            Err(format!("保存重命名失败: {e}"))
+                        } else {
+                            Ok(json!({
+                                "ok": true,
+                                "account": entry,
+                                "accounts": guard.accounts,
+                                "activeAccountId": guard.active_account_id,
+                            }))
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            };
+            if let Some(wv) = state.webview.borrow().as_ref() {
+                match res {
+                    Ok(v) => send_rpc_reply(wv, rpc_id, true, v),
+                    Err(e) => send_rpc_reply(wv, rpc_id, false, json!(e)),
+                }
+            }
+        }
+        "accountSwitch" => {
+            let id = msg
+                .get("payload")
+                .and_then(|v| v.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let res = {
+                let mut guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
+                match prefs::switch_account(&mut guard, id) {
+                    Ok(entry) => {
+                        if let Err(e) = prefs::write_prefs(&state.data_dir, &guard) {
+                            Err(format!("保存切换状态失败: {e}"))
+                        } else {
+                            prefs::log_line(&state.data_dir, &format!("[account] switch -> id={} profile={}", entry.id, entry.profile_name));
+                            Ok((
+                                entry.profile_name.clone(),
+                                json!({
+                                    "ok": true,
+                                    "account": entry,
+                                    "accounts": guard.accounts,
+                                    "activeAccountId": guard.active_account_id,
+                                }),
+                            ))
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            };
+            match res {
+                Ok((target_profile, val)) => {
+                    if let Some(wv) = state.webview.borrow().as_ref() {
+                        send_rpc_reply(wv, rpc_id, true, val);
+                    }
+                    post_switch_account(state.hwnd, target_profile, None);
+                }
+                Err(e) => {
+                    if let Some(wv) = state.webview.borrow().as_ref() {
+                        send_rpc_reply(wv, rpc_id, false, json!(e));
+                    }
+                }
+            }
+        }
+        "accountDelete" => {
+            let id = msg
+                .get("payload")
+                .and_then(|v| v.get("id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let res = {
+                let mut guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
+                match prefs::delete_account(&mut guard, id) {
+                    Ok((removed, was_active)) => {
+                        if let Err(e) = prefs::write_prefs(&state.data_dir, &guard) {
+                            Err(format!("保存删除结果失败: {e}"))
+                        } else {
+                            prefs::log_line(&state.data_dir, &format!("[account] deleted id={} was_active={}", removed.id, was_active));
+                            Ok((
+                                removed.profile_name.clone(),
+                                was_active,
+                                json!({
+                                    "ok": true,
+                                    "removed": removed,
+                                    "switchedToDefault": was_active,
+                                    "accounts": guard.accounts,
+                                    "activeAccountId": guard.active_account_id,
+                                }),
+                            ))
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            };
+            match res {
+                Ok((removed_profile, was_active, val)) => {
+                    if let Some(wv) = state.webview.borrow().as_ref() {
+                        send_rpc_reply(wv, rpc_id, true, val);
+                    }
+                    if was_active {
+                        post_switch_account(state.hwnd, String::new(), Some(removed_profile));
+                    } else {
+                        cleanup_profile_dir_async(
+                            state.profile_dir.clone(),
+                            state.data_dir.clone(),
+                            removed_profile,
+                            0,
+                        );
+                    }
+                }
+                Err(e) => {
+                    if let Some(wv) = state.webview.borrow().as_ref() {
+                        send_rpc_reply(wv, rpc_id, false, json!(e));
+                    }
+                }
+            }
+        }
         "getCacheInfo" => {
             let data_dir = state.data_dir.clone();
             let profile_dir = prefs::resolve_profile_dir(&data_dir);
@@ -2071,7 +2317,7 @@ fn show_webview2_init_error_dialog(hwnd: HWND, data_dir: &Path, detail: &str) {
     }
 }
 
-fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
+fn setup_webview(state: Rc<AppState>, profile_dir: PathBuf) {
     std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF0F0F10");
     let _ = fs::create_dir_all(&profile_dir);
     startup_log(&state.data_dir, "webview: setup begin");
@@ -2107,19 +2353,71 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
             };
             startup_log(&state_env.data_dir, "webview: environment ready");
             trace(&state_env.data_dir, "environment ready");
-            let state_ctrl = state_env.clone();
-            let app_dir_c = app_dir.clone();
+            *state_env.environment.borrow_mut() = Some(env.clone());
+            let initial_profile = {
+                let g = state_env.prefs.lock().unwrap_or_else(|e| e.into_inner());
+                prefs::active_profile_name(&g)
+            };
+            attach_controller(state_env.clone(), env, initial_profile);
+            Ok(())
+        },
+    ));
 
-            let ctrl_handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
-                move |res, ctrl| {
+    startup_log(&state.data_dir, "webview: environment requested");
+    unsafe {
+        if let Err(e) = CreateCoreWebView2EnvironmentWithOptions(
+            None,
+            &profile_h,
+            &env_opts,
+            &handler,
+        ) {
+            prefs::log_line(&state.data_dir, &format!("CreateCoreWebView2EnvironmentWithOptions call failed: {e:?}"));
+            show_webview2_init_error_dialog(state.hwnd, &state.data_dir, &format!("{e:?}"));
+        }
+    }
+    trace(
+        &state.data_dir,
+        "CreateCoreWebView2EnvironmentWithOptions requested",
+    );
+}
+
+fn fallback_to_default_profile(state: &Rc<AppState>, env: &ICoreWebView2Environment, failed_profile: &str, reason: &str) {
+    prefs::log_line(
+        &state.data_dir,
+        &format!("[account] profile '{failed_profile}' init failed ({reason}); falling back to default profile"),
+    );
+    {
+        let mut guard = state.prefs.lock().unwrap_or_else(|e| e.into_inner());
+        guard.active_account_id = prefs::DEFAULT_ACCOUNT_ID.to_string();
+        let _ = prefs::write_prefs(&state.data_dir, &guard);
+    }
+    attach_controller(state.clone(), env.clone(), String::new());
+}
+
+fn attach_controller(state_env: Rc<AppState>, env: ICoreWebView2Environment, profile_name: String) {
+    let state_ctrl = state_env.clone();
+    let app_dir_c = state_env.app_dir.clone();
+    let env_for_fallback = env.clone();
+    let profile_for_cb = profile_name.clone();
+
+    let ctrl_handler = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
+        move |res, ctrl| {
                     if let Err(ref e) = res {
                         prefs::log_line(&state_ctrl.data_dir, &format!("ctrl failed: {e:?}"));
                         startup_log(&state_ctrl.data_dir, "webview: controller failed");
+                        if !profile_for_cb.is_empty() {
+                            fallback_to_default_profile(&state_ctrl, &env_for_fallback, &profile_for_cb, &format!("{e:?}"));
+                            return Ok(());
+                        }
                         show_webview2_init_error_dialog(state_ctrl.hwnd, &state_ctrl.data_dir, &format!("Controller error: {e:?}"));
                         return Ok(());
                     }
                     let Some(ctrl) = ctrl else {
                         prefs::log_line(&state_ctrl.data_dir, "ctrl init returned None");
+                        if !profile_for_cb.is_empty() {
+                            fallback_to_default_profile(&state_ctrl, &env_for_fallback, &profile_for_cb, "Controller returned None");
+                            return Ok(());
+                        }
                         show_webview2_init_error_dialog(state_ctrl.hwnd, &state_ctrl.data_dir, "Controller returned None");
                         return Ok(());
                     };
@@ -2408,34 +2706,40 @@ fn setup_webview(state: Rc<AppState>, app_dir: PathBuf, profile_dir: PathBuf) {
                 },
             ));
 
-            unsafe {
-                if let Err(e) = env.CreateCoreWebView2Controller(state_env.hwnd, &ctrl_handler) {
-                    prefs::log_line(&state_env.data_dir, &format!("CreateCoreWebView2Controller call failed: {e:?}"));
-                    show_webview2_init_error_dialog(state_env.hwnd, &state_env.data_dir, &format!("{e:?}"));
+            let create_res = unsafe {
+                if profile_name.is_empty() {
+                    env.CreateCoreWebView2Controller(state_env.hwnd, &ctrl_handler)
+                } else {
+                    match env.cast::<ICoreWebView2Environment10>() {
+                        Ok(env10) => match env10.CreateCoreWebView2ControllerOptions() {
+                            Ok(opts) => {
+                                let pn_h = HSTRING::from(profile_name.as_str());
+                                let _ = opts.SetProfileName(&pn_h);
+                                env10.CreateCoreWebView2ControllerWithOptions(
+                                    state_env.hwnd,
+                                    &opts,
+                                    &ctrl_handler,
+                                )
+                            }
+                            Err(e) => Err(e),
+                        },
+                        Err(e) => Err(e),
+                    }
                 }
+            };
+            if let Err(e) = create_res {
+                prefs::log_line(
+                    &state_env.data_dir,
+                    &format!("CreateCoreWebView2Controller(profile={profile_name}) call failed: {e:?}"),
+                );
+                if !profile_name.is_empty() {
+                    fallback_to_default_profile(&state_env, &env, &profile_name, &format!("{e:?}"));
+                    return;
+                }
+                show_webview2_init_error_dialog(state_env.hwnd, &state_env.data_dir, &format!("{e:?}"));
             }
             startup_log(&state_env.data_dir, "webview: controller requested");
             trace(&state_env.data_dir, "CreateCoreWebView2Controller requested");
-            Ok(())
-        },
-    ));
-
-    startup_log(&state.data_dir, "webview: environment requested");
-    unsafe {
-        if let Err(e) = CreateCoreWebView2EnvironmentWithOptions(
-            None,
-            &profile_h,
-            &env_opts,
-            &handler,
-        ) {
-            prefs::log_line(&state.data_dir, &format!("CreateCoreWebView2EnvironmentWithOptions call failed: {e:?}"));
-            show_webview2_init_error_dialog(state.hwnd, &state.data_dir, &format!("{e:?}"));
-        }
-    }
-    trace(
-        &state.data_dir,
-        "CreateCoreWebView2EnvironmentWithOptions requested",
-    );
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -2597,6 +2901,36 @@ unsafe extern "system" fn wnd_proc(
                         unsafe {
                             let _ = wv.PostWebMessageAsJson(&h);
                         }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DWD_SWITCH_ACCOUNT => {
+            if lparam.0 != 0 {
+                let payload = unsafe { Box::from_raw(lparam.0 as *mut SwitchAccountPayload) };
+                if !ptr.is_null() {
+                    let state = unsafe { &*ptr };
+                    state.pip_active.set(false);
+                    set_pip_wheel_active(false, state.hwnd, &state.data_dir);
+                    stop_pip_pin(state);
+                    *state.webview.borrow_mut() = None;
+                    if let Some(old_ctrl) = state.controller.borrow_mut().take() {
+                        unsafe {
+                            let _ = old_ctrl.Close();
+                        }
+                    }
+                    if let Some(old_profile) = payload.cleanup_profile {
+                        cleanup_profile_dir_async(
+                            state.profile_dir.clone(),
+                            state.data_dir.clone(),
+                            old_profile,
+                            600,
+                        );
+                    }
+                    let env_opt = state.environment.borrow().clone();
+                    if let Some(env) = env_opt {
+                        attach_controller(state.clone(), env, payload.profile_name);
                     }
                 }
             }
@@ -2784,9 +3118,12 @@ fn main() {
 
         let state = Rc::new(AppState {
             hwnd,
+            app_dir: app_dir.clone(),
             data_dir: data_dir.clone(),
+            profile_dir: profile_dir.clone(),
             prefs: Arc::new(Mutex::new(initial_prefs)),
             init_script: RefCell::new(Some(init_script_handle)),
+            environment: RefCell::new(None),
             controller: RefCell::new(None),
             webview: RefCell::new(None),
             fullscreen_backup: RefCell::new(None),
@@ -2807,7 +3144,7 @@ fn main() {
 
         let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
         trace(&data_dir, "window created+shown; calling setup_webview");
-        setup_webview(state, app_dir, profile_dir);
+        setup_webview(state, profile_dir);
         {
             let bg_dir = data_dir.clone();
             std::thread::spawn(move || updater::background_check_and_prefetch(&bg_dir));
@@ -3078,5 +3415,19 @@ mod tests {
         assert!(!is_trusted_message_source("https://evil.example.com/"));
         assert!(!is_trusted_message_source("https://douyin.com.evil.example/"));
         assert!(!is_trusted_message_source(""));
+    }
+
+    #[test]
+    fn safe_removable_profile_name_guards_default_and_traversal() {
+        assert!(is_safe_removable_profile_name("dwd_acct_1798720000"));
+        assert!(is_safe_removable_profile_name("dwd_acct_1798720000_1"));
+        assert!(!is_safe_removable_profile_name(""));
+        assert!(!is_safe_removable_profile_name("Default"));
+        assert!(!is_safe_removable_profile_name("default"));
+        assert!(!is_safe_removable_profile_name("Crashpad"));
+        assert!(!is_safe_removable_profile_name("../Default"));
+        assert!(!is_safe_removable_profile_name("dwd_a/b"));
+        assert!(!is_safe_removable_profile_name("dwd_a\\b"));
+        assert!(!is_safe_removable_profile_name("dwd_.."));
     }
 }
