@@ -4,7 +4,7 @@
   'use strict';
   if (window.top !== window.self) return;
   var VERSION = '3.6';
-  var btn = null, panel = null, settings = null, settingsHint = null, snap = null;
+  var btn = null, panel = null, settings = null, settingsHint = null, snap = null, activeAnchor = null;
   var activeDownloads = 0, flashTimer = null;
 
   var DEFAULTS = { media: true, music: false, cover: false, music_cover: false, avatar: false, text: false };
@@ -103,10 +103,20 @@
     return (w * h) >= (r.width * r.height) * 0.3;
   }
 
-  /* 只有"内部真的含播放器"的可见浮层才算作品浮层；登录弹窗等一律忽略 */
+  /* 只有"内部真的含播放器"的可见浮层或全屏容器才算作品浮层；登录弹窗等一律忽略 */
   function dialogScope() {
+    var fs = document.fullscreenElement;
+    if (fs && fs.querySelector && fs.querySelector('video')) return fs;
+    var priority = document.querySelectorAll('.modalPlayer, .isCssFullScreen, .xgplayer-is-cssfullscreen');
+    for (var pi = 0; pi < priority.length && pi < 12; pi++) {
+      var pe = priority[pi];
+      var pr = pe.getBoundingClientRect();
+      if (pr.width <= 0 || pr.height <= 0) continue;
+      if (!pe.querySelector('video')) continue;
+      return pe;
+    }
     var list = document.querySelectorAll('[role="dialog"], [data-e2e="video-detail"], [class*="modal"], [class*="Modal"]');
-    for (var i = 0; i < list.length && i < 8; i++) {
+    for (var i = 0; i < list.length && i < 24; i++) {
       var d = list[i];
       var r = d.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
@@ -114,6 +124,17 @@
       return d;
     }
     return null;
+  }
+
+  function overlayHost() {
+    var fs = document.fullscreenElement;
+    return (fs && fs.appendChild) ? fs : (document.body || document.documentElement);
+  }
+
+  function ensureMountedInHost(el) {
+    if (!el) return;
+    var host = overlayHost();
+    if (host && el.parentElement !== host) host.appendChild(el);
   }
 
   function resolveCurrent() {
@@ -143,6 +164,12 @@
       var v = scopedVideos[i];
       if (!onScreen(v)) { skipped++; continue; }
       var h = hostOf(v);
+      if (!h && window.__DWD_AWEME_CACHE__ && typeof window.__DWD_AWEME_CACHE__.resolveFromFiber === 'function') {
+        try {
+          var f = window.__DWD_AWEME_CACHE__.resolveFromFiber(v);
+          if (f && idLike(f.id)) h = { id: String(f.id), el: v, via: 'fiber', attrDisagree: '' };
+        } catch (e) {}
+      }
       if (!h) { skipped++; continue; }
       var playing = !v.paused && !v.ended && v.currentTime > 0;
       /* 无 URL 标识、无浮层时：播放中的才算"当前作品"，否则视为残留播放器 */
@@ -150,7 +177,7 @@
       var a = area(v);
       var score = a + (playing ? 5e5 : 0);
       if (!best || score > best.score) {
-        best = { id: h.id, via: (scope ? 'dialog-video' : (h.via === 'href' ? 'video-href' : 'video-attr')),
+        best = { id: h.id, via: (scope ? 'dialog-video' : (h.via === 'href' ? 'video-href' : (h.via === 'fiber' ? 'video-fiber' : 'video-attr'))),
                  score: score, el: v, playing: playing, attrDisagree: h.attrDisagree };
       }
     }
@@ -172,7 +199,7 @@
     out.ids = ids;
 
     var PRI = { 'url:path': 100, 'url:modal_id': 96, 'url:vid': 94, 'dialog-video': 92,
-                'feed-active-video': 85, 'video-href': 70, 'video-attr': 65, 'recent-click': 30 };
+                'feed-active-video': 85, 'video-href': 70, 'video-fiber': 68, 'video-attr': 65, 'recent-click': 30 };
     var ranked = out.candidates.filter(function (c) { return c.id; }).sort(function (a, b) {
       return (PRI[b.via] || 0) - (PRI[a.via] || 0);
     });
@@ -214,7 +241,7 @@
     t.style.cssText = 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);padding:12px 18px;' +
       'background:rgba(20,20,20,.92);color:#fff;border-radius:10px;font:14px/1.5 system-ui;z-index:2147483647;' +
       'box-shadow:0 6px 24px rgba(0,0,0,.45);pointer-events:none';
-    document.body.appendChild(t);
+    overlayHost().appendChild(t);
     setTimeout(function () { t.remove(); }, ms || 2400);
   }
   function flash(txt, sticky) {
@@ -287,11 +314,81 @@
     settingsHint.textContent = '修改后需点「保存默认选项」才会生效';
     settingsHint.style.color = '';
   }
-  function closeSettings() { if (settings) settings.style.display = 'none'; resetSettingsHint(); }
+  function resolveAnchorEl(triggerEl) {
+    if (triggerEl && triggerEl.id === 'dwd-modal-dl-btn' && triggerEl.isConnected) return triggerEl;
+    var root = document.documentElement;
+    if (root && root.classList && root.classList.contains('dwd-placement-modal')) {
+      var mb = document.getElementById('dwd-modal-dl-btn');
+      if (mb && mb.isConnected) return mb;
+    }
+    return null;
+  }
+
+  function clearPanelAnchorStyle(el) {
+    if (!el || !el.style) return;
+    el.style.left = '';
+    el.style.right = '';
+    el.style.bottom = '';
+    el.style.top = '';
+  }
+
+  function positionAnchoredPanels() {
+    if (!panel || panel.style.display !== 'block') return;
+    var anchor = resolveAnchorEl(activeAnchor);
+    if (!anchor || typeof anchor.getBoundingClientRect !== 'function') {
+      clearPanelAnchorStyle(panel);
+      if (settings) clearPanelAnchorStyle(settings);
+      return;
+    }
+    var r = anchor.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) {
+      clearPanelAnchorStyle(panel);
+      if (settings) clearPanelAnchorStyle(settings);
+      return;
+    }
+    var vw = window.innerWidth || 1280;
+    var vh = window.innerHeight || 720;
+    var margin = 12;
+    var gap = 10;
+    var panelW = panel.offsetWidth || 268;
+    var panelLeft = Math.round(r.left + r.width / 2 - panelW / 2);
+    panelLeft = Math.max(margin, Math.min(Math.max(margin, vw - panelW - margin), panelLeft));
+    var panelBottom = Math.max(margin, Math.min(Math.max(margin, vh - 120), Math.round(vh - r.top + gap)));
+
+    panel.style.left = panelLeft + 'px';
+    panel.style.right = 'auto';
+    panel.style.bottom = panelBottom + 'px';
+    panel.style.top = 'auto';
+
+    if (settings && settings.style.display === 'block') {
+      var setW = settings.offsetWidth || 260;
+      var setLeft = panelLeft - setW - gap;
+      if (setLeft < margin) {
+        var rightSide = panelLeft + panelW + gap;
+        setLeft = (rightSide + setW <= vw - margin) ? rightSide : Math.max(margin, Math.min(Math.max(margin, vw - setW - margin), panelLeft));
+      }
+      settings.style.left = Math.round(setLeft) + 'px';
+      settings.style.right = 'auto';
+      settings.style.bottom = panelBottom + 'px';
+      settings.style.top = 'auto';
+    }
+  }
+
+  function closeSettings() {
+    if (settings) {
+      settings.style.display = 'none';
+      clearPanelAnchorStyle(settings);
+    }
+    resetSettingsHint();
+  }
   function close() {
     closeSettings();
-    if (panel) panel.style.display = 'none';
+    if (panel) {
+      panel.style.display = 'none';
+      clearPanelAnchorStyle(panel);
+    }
     snap = null;
+    activeAnchor = null;
     if (window.__DWD_DOCK__) window.__DWD_DOCK__.setPopupOpen('download', false);
   }
 
@@ -399,6 +496,9 @@
     settings.setAttribute('role', 'dialog');
     settings.setAttribute('aria-label', '默认下载选项');
     settings.addEventListener('click', function (e) { e.stopPropagation(); });
+    ['pointerdown', 'mousedown'].forEach(function (evName) {
+      settings.addEventListener(evName, function (e) { e.stopPropagation(); });
+    });
     settings.addEventListener('wheel', function (e) { e.stopPropagation(); }, { passive: true });
 
     var head = document.createElement('div');
@@ -517,7 +617,7 @@
     mkBtn('取消', false, function () { closeSettings(); }, r2);
     settings.appendChild(r2);
 
-    document.body.appendChild(settings);
+    overlayHost().appendChild(settings);
     return settings;
   }
 
@@ -529,6 +629,9 @@
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', '选择下载内容');
     panel.addEventListener('click', function (e) { e.stopPropagation(); });
+    ['pointerdown', 'mousedown'].forEach(function (evName) {
+      panel.addEventListener(evName, function (e) { e.stopPropagation(); });
+    });
     panel.addEventListener('wheel', function (e) { e.stopPropagation(); }, { passive: true });
 
     var head = document.createElement('div');
@@ -545,6 +648,7 @@
     gear.addEventListener('click', function (e) {
       e.preventDefault(); e.stopPropagation();
       var s = buildSettings();
+      ensureMountedInHost(s);
       if (s.style.display === 'block') { closeSettings(); return; }
       resetSettingsHint();
       applyChecked(s, prefs);
@@ -556,6 +660,7 @@
         if (errEl) errEl.classList.remove('is-show');
       }
       s.style.display = 'block';
+      positionAnchoredPanels();
     });
     head.appendChild(h); head.appendChild(gear);
     panel.appendChild(head);
@@ -628,7 +733,7 @@
     mkBtn('截取当前画面（复制 PNG）', false, function () { captureCurrentFrame(); }, r3);
     panel.appendChild(r3);
 
-    document.body.appendChild(panel);
+    overlayHost().appendChild(panel);
     return panel;
   }
 
@@ -699,7 +804,8 @@
   }
 
   var retryTimer = null;
-  function openPanel(retrying) {
+  function openPanel(retrying, triggerEl) {
+    if (!retrying) activeAnchor = triggerEl || null;
     var r = resolveCurrent();
     var log = '[DouyinSave] resolve page=' + r.page + ' videos=' + r.videos + ' ids=' + JSON.stringify(r.ids) + ' conflict=' + r.conflict + (r.note ? ' note=' + r.note : '') + ' scope=' + (r.scope ? 'dialog' : (r.bestEl ? 'player' : 'none')) + ' play=' + r.play + ' skipped=' + r.skipped;
     if (!r.chosen) {
@@ -707,7 +813,7 @@
       if (!retrying) {
         toast('视频切换中，请稍候…');
         clearTimeout(retryTimer);
-        retryTimer = setTimeout(function () { openPanel(true); }, 400);
+        retryTimer = setTimeout(function () { openPanel(true, activeAnchor); }, 400);
       } else {
         toast('暂时无法识别，请稍后再试');
         flash('\u2715');
@@ -726,10 +832,12 @@
     console.log(log + ' -> locked ' + snap.aweme_id + ' via ' + snap.via + ' task ' + snap.task_id);
     try { window.dispatchEvent(new CustomEvent('dwd-popup-open', { detail: { id: 'save-video' } })); } catch (e) {}
     var p = buildPanel();
+    ensureMountedInHost(p);
     prefs = normalize(window.__DY_PREFS || null);
     applyChecked(p, prefs);
     closeSettings();
     p.style.display = 'block';
+    positionAnchoredPanels();
     if (window.__DWD_DOCK__) window.__DWD_DOCK__.setPopupOpen('download', true);
     console.log('[DouyinSave] panel open prefs=' + JSON.stringify(prefs));
   }
@@ -745,9 +853,9 @@
         order: 40,
         tip: '保存当前作品 / 截图',
         iconHtml: dlSvg,
-        onClick: function () {
+        onClick: function (ev) {
           if (panel && panel.style.display === 'block') { close(); return; }
-          openPanel();
+          openPanel(false, ev && ev.currentTarget);
         }
       });
     } else {
@@ -779,6 +887,14 @@
       if (id === 'save-video') return;
       if (panel && panel.style.display === 'block') close();
     });
+    document.addEventListener('fullscreenchange', function () {
+      if (panel && panel.style.display === 'block') ensureMountedInHost(panel);
+      if (settings && settings.style.display === 'block') ensureMountedInHost(settings);
+      positionAnchoredPanels();
+    });
+    window.addEventListener('resize', function () {
+      positionAnchoredPanels();
+    }, { passive: true });
     window.addEventListener('dwd-float-placement', function (ev) {
       var pl = ev && ev.detail && ev.detail.placement;
       if (pl === 'overlay' && panel && panel.style.display === 'block') close();

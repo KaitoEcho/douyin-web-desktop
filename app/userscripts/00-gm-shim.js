@@ -300,6 +300,8 @@
   ];
 
   // 让右侧悬浮按钮整列跟随抖音原生的上一个/下一个切换按钮。
+  var sharedModalBtns = {};
+  var sharedModalGroup = null;
   (function installFloatLayout() {
     if (window.__DWD_FLOAT_LAYOUT__) return;
     var api = { right: 16, panelRight: 58, panelAbRight: 58, panelDlRight: 16, hasNative: false };
@@ -339,70 +341,115 @@
       return best;
     }
     function mountModalButtonsInline(grid) {
-      var fsEl = document.getElementById('dwd-modal-fs-btn');
-      var dlEl = document.getElementById('dwd-modal-dl-btn');
-      if (!fsEl && !dlEl) return;
-      if (!grid || !grid.insertBefore) {
-        if (fsEl && fsEl.parentElement && fsEl.parentElement !== document.documentElement) {
-          fsEl.classList.remove('is-inline');
-          document.documentElement.appendChild(fsEl);
-        }
-        if (dlEl && dlEl.parentElement && dlEl.parentElement !== document.documentElement) {
-          dlEl.classList.remove('is-inline');
-          document.documentElement.appendChild(dlEl);
+      var dlEl = document.getElementById('dwd-modal-dl-btn') || sharedModalBtns.download || null;
+      var fsEl = document.getElementById('dwd-modal-fs-btn') || sharedModalBtns.fullscreen || null;
+      var pipEl = document.getElementById('dwd-modal-pip-btn') || sharedModalBtns.pip || null;
+      var btns = [dlEl, fsEl, pipEl].filter(Boolean);
+      var group = document.getElementById('dwd-modal-btn-group') || sharedModalGroup;
+      if (!btns.length) {
+        if (group && group.parentElement && group.parentElement !== document.documentElement) {
+          group.classList.remove('is-inline');
+          document.documentElement.appendChild(group);
         }
         return;
       }
-      // .xg-right-grid uses flex-direction: row-reverse.
-      // Inserting fsBtn then dlBtn right AFTER 清屏 (.xgplayer-immersive-switch-setting) places them visually
-      // immediately to the LEFT of 清屏 in order: [下载] [切换全屏] [清屏].
-      var anchor = grid.querySelector('.xgplayer-immersive-switch-setting');
-      if (fsEl) {
-        fsEl.classList.add('is-inline');
-        var wantFsNext = anchor ? anchor.nextSibling : null;
-        if (fsEl.parentElement !== grid || (anchor && fsEl.previousSibling !== anchor)) {
-          if (anchor) grid.insertBefore(fsEl, wantFsNext);
-          else grid.appendChild(fsEl);
+      if (!group && document.documentElement) {
+        group = document.createElement('div');
+        group.id = 'dwd-modal-btn-group';
+        group.className = 'dwd-modal-btn-group';
+        document.documentElement.appendChild(group);
+      }
+      if (!group) return;
+      sharedModalGroup = group;
+      if (!grid || !grid.insertBefore) {
+        group.classList.remove('is-inline');
+        btns.forEach(function (el) { el.classList.remove('is-inline'); });
+        if (group.parentElement !== document.documentElement && document.documentElement) {
+          document.documentElement.appendChild(group);
+        }
+        return;
+      }
+      // Inside #dwd-modal-btn-group (flex-direction: row), DOM order is visual left-to-right:
+      // [下载] [切换全屏] [画中画].
+      // .xg-right-grid uses flex-direction: row-reverse, so inserting the group right AFTER
+      // 清屏 (.xgplayer-immersive-switch-setting) places it visually to the LEFT of 清屏
+      // and to the RIGHT of 连播.
+      group.classList.add('is-inline');
+      for (var bi = 0; bi < btns.length; bi++) {
+        var el = btns[bi];
+        el.classList.add('is-inline');
+        if (el.parentElement !== group || group.children[bi] !== el) {
+          group.insertBefore(el, group.children[bi] || null);
         }
       }
-      if (dlEl) {
-        dlEl.classList.add('is-inline');
-        if (dlEl.parentElement !== grid || (fsEl && dlEl.previousSibling !== fsEl)) {
-          if (fsEl && fsEl.parentElement === grid) grid.insertBefore(dlEl, fsEl.nextSibling);
-          else if (anchor) grid.insertBefore(dlEl, anchor.nextSibling);
-          else grid.appendChild(dlEl);
-        }
+      var anchor = grid.querySelector('.xgplayer-immersive-switch-setting');
+      var wantNext = anchor ? anchor.nextSibling : null;
+      if (group.parentElement !== grid || (anchor && group.previousSibling !== anchor)) {
+        if (anchor) grid.insertBefore(group, wantNext);
+        else grid.appendChild(group);
       }
     }
-    function findModalBar(vw, vh) {
-      var players = document.querySelectorAll('.modalPlayer, .isCssFullScreen [data-e2e="feed-active-video"], .isCssFullScreen .xgplayer, .xgplayer-is-cssfullscreen');
-      var best = null, bestScore = -Infinity, bestRatio = 0;
-      for (var i = 0; i < players.length; i++) {
-        var p = players[i];
-        if (!styleVisible(p)) continue;
+    function visibleGridRect(grid, vw, vh) {
+      if (!grid || grid.isConnected === false || !styleVisible(grid)) return null;
+      var r = grid.getBoundingClientRect();
+      return (r.width >= 100 && r.height >= 22 && r.height <= 68 &&
+        r.left >= vw * 0.15 && r.right <= vw + 24 &&
+        r.top >= 0 && r.bottom <= vh + 24) ? r : null;
+    }
+    function pickActiveModalGrid(players, vw, vh) {
+      var seen = [];
+      var best = null, bestScore = -Infinity;
+      for (var pi = 0; pi < players.length; pi++) {
+        var p = players[pi];
+        if (!p || !styleVisible(p)) continue;
         var pr = p.getBoundingClientRect();
         if (pr.width < 200 || pr.height < 150) continue;
-        var ratio = clippedRatio(pr, vw, vh);
-        if (ratio < 0.25) continue;
-        var score = ratio * 1e6 - Math.abs((pr.top + pr.height / 2) - vh / 2) - Math.abs((pr.left + pr.width / 2) - vw / 2);
-        if (score > bestScore) { bestScore = score; best = p; bestRatio = ratio; }
+        var pRatio = clippedRatio(pr, vw, vh);
+        if (pRatio < 0.25) continue;
+        var grids = p.querySelectorAll ? [].slice.call(p.querySelectorAll('.xg-right-grid')) : [];
+        if (!grids.length && p.querySelector) {
+          var singleGrid = p.querySelector('.xg-right-grid');
+          if (singleGrid) grids = [singleGrid];
+        }
+        for (var gi = 0; gi < grids.length; gi++) {
+          var g = grids[gi];
+          if (seen.indexOf(g) >= 0) continue;
+          seen.push(g);
+          var gr = visibleGridRect(g, vw, vh);
+          if (!gr) continue;
+          var owner = (g.closest && g.closest('.xgplayer, [data-e2e="feed-active-video"], .modalPlayer, .isCssFullScreen, .xgplayer-is-cssfullscreen')) || p;
+          var or = owner.getBoundingClientRect();
+          if (Math.abs(gr.bottom - or.bottom) > 40 && Math.abs(gr.bottom - pr.bottom) > 40) continue;
+          var ownerRatio = clippedRatio(or, vw, vh);
+          var score = ownerRatio * 1e6 - Math.abs((or.top + or.height / 2) - vh / 2) - Math.abs((or.left + or.width / 2) - vw / 2);
+          if (g.closest && g.closest('[data-e2e="feed-active-video"]')) score += 2e6;
+          if (g.closest && g.closest('.swiper-slide-active, [class*="swiper-slide-active"]')) score += 1e6;
+          var vid = owner.querySelector ? owner.querySelector('video') : null;
+          if (vid && !vid.paused && !vid.ended) score += 5e5;
+          if (score > bestScore) {
+            bestScore = score;
+            best = { grid: g, player: owner, rect: gr, settledRect: or };
+          }
+        }
       }
-      if (!best) {
-        if (players.length > 0 && lastModalBar && lastModalBar.grid && lastModalBar.grid.isConnected) return lastModalBar;
+      return best;
+    }
+    function findModalBar(vw, vh) {
+      var players = [].slice.call(document.querySelectorAll('.modalPlayer, .isCssFullScreen [data-e2e="feed-active-video"], .isCssFullScreen .xgplayer, .xgplayer-is-cssfullscreen'));
+      var fsNode = document.fullscreenElement;
+      if (fsNode && players.indexOf(fsNode) < 0 && fsNode.querySelector && fsNode.querySelector('.xg-right-grid')) {
+        players.unshift(fsNode);
+      }
+      var picked = pickActiveModalGrid(players, vw, vh);
+      if (!picked) {
+        if (players.length > 0 && lastModalBar && visibleGridRect(lastModalBar.grid, vw, vh)) return lastModalBar;
         lastModalBar = null;
         return null;
       }
-      var settledRect = best.getBoundingClientRect();
-      var grid = best.querySelector('.xg-right-grid');
-      if (!grid) {
-        if (lastModalBar && lastModalBar.grid && lastModalBar.grid.isConnected) return lastModalBar;
-        return null;
-      }
-      var rect = grid.getBoundingClientRect();
-      if (rect.width < 100 || rect.height < 22 || rect.height > 68 || rect.left < vw * 0.2 || Math.abs(rect.bottom - settledRect.bottom) > 32) {
-        if (lastModalBar && lastModalBar.grid && lastModalBar.grid.isConnected) return lastModalBar;
-        return null;
-      }
+      var best = picked.player;
+      var settledRect = picked.settledRect;
+      var grid = picked.grid;
+      var rect = picked.rect;
       // Detect genuine horizontal squeeze only (fallback flag for extreme narrow viewports).
       var leftGrid = best.querySelector('.xg-left-grid');
       var contentRight = leftGrid ? leftGrid.getBoundingClientRect().left : 0;
@@ -441,7 +488,7 @@
     }
     function isOwnNode(node) {
       if (!node || !node.closest) return false;
-      if (node.closest('#dwd-dock, #dwd-modal-fs-btn, #dwd-modal-dl-btn, #dwd-ab-btn, #dwd-pip-btn, #dwd-fullscreen-btn, #dwd-settings-panel, #dwd-ab-panel, #dwd-vf-panel, #dwd-dl-panel, #dwd-live-rec-panel, #dwd-live-rec-toast, #dq-emoji-manager-host, #dwd-fav-archive-host, #dwd-im-react-panel, #dwd-im-react-progress, #dwd-imexp-panel, #dwd-im-menu-ext')) return true;
+      if (node.closest('#dwd-dock, #dwd-modal-btn-group, #dwd-modal-fs-btn, #dwd-modal-dl-btn, #dwd-modal-pip-btn, #dwd-ab-btn, #dwd-pip-btn, #dwd-fullscreen-btn, #dwd-settings-panel, #dwd-ab-panel, #dwd-vf-panel, #dwd-dl-panel, #dwd-live-rec-panel, #dwd-live-rec-toast, #dq-emoji-manager-host, #dwd-fav-archive-host, #dwd-im-react-panel, #dwd-im-react-progress, #dwd-imexp-panel, #dwd-im-menu-ext')) return true;
       if (node.closest('[title="保存当前作品（可选择内容）"], [title="功能开关"]')) return true;
       return false;
     }
@@ -525,8 +572,10 @@
     function hasBlockingOverlay(vw, vh) {
       var p = '';
       try { p = String(window.location && window.location.pathname || ''); } catch (e) {}
-      if (document.fullscreenElement && !(document.fullscreenElement.closest && document.fullscreenElement.closest('.modalPlayer'))) {
-        return true;
+      if (document.fullscreenElement) {
+        var fsEl = document.fullscreenElement;
+        var isPlayerFs = (fsEl.closest && fsEl.closest('.modalPlayer')) || (fsEl.querySelector && fsEl.querySelector('.xg-right-grid'));
+        if (!isPlayerFs) return true;
       }
       if (typeof document.elementsFromPoint !== 'function') return false;
       var probes = [
@@ -675,7 +724,7 @@
         'html.dwd-hide-live-gift #LeftBackgroundLayout { padding-bottom: 0 !important; margin-bottom: 0 !important; }',
         'html.dwd-hide-live-gift #LeftBackgroundLayout > #PlayerLayout { flex: 1 1 auto !important; min-height: 0 !important; }',
         'html.dwd-placement-modal #dwd-dock, html.dwd-opening-modal #dwd-dock, html.dwd-overlay-active #dwd-dock { display: none !important; }',
-        'html.dwd-overlay-active .dwd-modal-bar-btn, html.dwd-overlay-active #dwd-ab-panel, html.dwd-overlay-active #dwd-vf-panel, html.dwd-overlay-active #dwd-settings-panel, html.dwd-overlay-active #dwd-dl-panel, html.dwd-overlay-active #dwd-dl-settings, html.dwd-overlay-active #dwd-fav-archive-host { display: none !important; }',
+        'html.dwd-overlay-active .dwd-modal-btn-group, html.dwd-overlay-active .dwd-modal-bar-btn, html.dwd-overlay-active #dwd-ab-panel, html.dwd-overlay-active #dwd-vf-panel, html.dwd-overlay-active #dwd-settings-panel, html.dwd-overlay-active #dwd-dl-panel, html.dwd-overlay-active #dwd-dl-settings, html.dwd-overlay-active #dwd-fav-archive-host { display: none !important; }',
         '.dwd-dock-item {',
         '  position: relative; width: 32px; height: 32px; padding: 0; margin: 0; border: 0; border-radius: 9px;',
         '  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;',
@@ -707,21 +756,37 @@
         '.dwd-dock-item[data-tip]:hover::after, .dwd-dock-item[data-tip]:focus-visible::after {',
         '  opacity: 1; transform: translateY(-50%) translateX(0); transition-delay: 180ms;',
         '}',
+        '.dwd-modal-btn-group {',
+        '  display: none; align-items: center; justify-content: center; align-self: center;',
+        '  flex: 0 0 auto; gap: 4px; height: 28px; margin: 0 6px; padding: 0;',
+        '  vertical-align: middle; box-sizing: border-box;',
+        '}',
+        'html.dwd-placement-modal .dwd-modal-btn-group.is-inline { display: inline-flex; }',
+        'html.dwd-placement-modal.dwd-modal-btn-raised .dwd-modal-btn-group.is-inline { gap: 2px; height: 24px; margin: 0 4px; }',
         '.dwd-modal-bar-btn {',
-        '  display: none; align-items: center; justify-content: center; flex: 0 0 32px;',
-        '  width: 32px; height: 32px; padding: 0; margin: 0 4px 0 0; border: 0;',
+        '  display: none; align-items: center; justify-content: center; align-self: center; flex: 0 0 28px;',
+        '  width: 28px; height: 28px; padding: 0; margin: 0; border: 0; line-height: 1;',
         '  border-radius: 6px; background: transparent; color: rgba(255, 255, 255, 0.9);',
-        '  cursor: pointer; outline: none; vertical-align: middle; user-select: none;',
+        '  cursor: pointer; outline: none; vertical-align: middle; user-select: none; box-sizing: border-box;',
         '  transition: background-color 140ms ease, color 140ms ease, transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);',
         '}',
         '.dwd-modal-bar-btn:active { transform: scale(0.91); }',
         '.dwd-modal-bar-btn:hover { background: rgba(255, 255, 255, .14); color: #fff; }',
+        '.dwd-modal-bar-btn.is-active { background: var(--dwd-accent-soft, rgba(254, 44, 85, 0.22)); color: #ff5c7c; }',
+        '.dwd-modal-bar-btn.is-hidden { display: none !important; }',
         '.dwd-modal-bar-btn:focus-visible { box-shadow: inset 0 0 0 1.5px rgba(254, 44, 85, .85); }',
-        '.dwd-modal-bar-btn svg { width: 18px; height: 18px; display: block; pointer-events: none; }',
-        'html.dwd-placement-modal .dwd-modal-bar-btn.is-inline { display: inline-flex; }',
-        'html.dwd-placement-modal.dwd-modal-btn-raised .dwd-modal-bar-btn.is-inline { width: 28px; height: 28px; flex: 0 0 28px; margin-right: 2px; }',
+        '.dwd-modal-bar-btn svg { width: 16px; height: 16px; display: block; flex: none; pointer-events: none; }',
+        'html.dwd-placement-modal .dwd-modal-btn-group.is-inline .dwd-modal-bar-btn:not(.is-hidden),',
+        'html.dwd-placement-modal .dwd-modal-bar-btn.is-inline:not(.is-hidden) { display: inline-flex; }',
+        'html.dwd-placement-modal.dwd-modal-btn-raised .dwd-modal-bar-btn.is-inline { width: 24px; height: 24px; flex: 0 0 24px; }',
+        'html.dwd-placement-modal.dwd-modal-btn-raised .dwd-modal-bar-btn.is-inline svg { width: 15px; height: 15px; }',
+        'html.dwd-placement-modal .xg-right-grid { align-items: center; }',
+        'html.dwd-placement-modal .xg-right-grid .xgplayer-immersive-switch-setting,',
+        'html.dwd-placement-modal .xg-right-grid .immersive-switch { margin-left: 2px !important; align-self: center !important; }',
+        'html.dwd-placement-modal .xg-right-grid .automatic-continuous { margin-left: 2px !important; align-self: center !important; }',
+        'html.dwd-native-fullscreen #layoutSideCard { display: none !important; }',
         'html.dwd-placement-modal #dwd-ab-panel, html.dwd-placement-modal #dwd-vf-panel, html.dwd-placement-modal #dwd-settings-panel, html.dwd-placement-modal #dwd-fav-archive-host { display: none !important; }',
-        'html.dwd-opening-modal .dwd-modal-bar-btn, html.dwd-opening-modal #dwd-ab-panel, html.dwd-opening-modal #dwd-vf-panel, html.dwd-opening-modal #dwd-settings-panel, html.dwd-opening-modal #dwd-fav-archive-host { display: none !important; }',
+        'html.dwd-opening-modal .dwd-modal-btn-group, html.dwd-opening-modal .dwd-modal-bar-btn, html.dwd-opening-modal #dwd-ab-panel, html.dwd-opening-modal #dwd-vf-panel, html.dwd-opening-modal #dwd-settings-panel, html.dwd-opening-modal #dwd-fav-archive-host { display: none !important; }',
         '.dwd-im-ext-bar {',
         '  display: flex; align-items: center; gap: 2px; padding: 6px 8px; margin-top: 2px;',
         '  border-top: 1px solid rgba(255, 255, 255, 0.08); background: transparent;',
@@ -858,6 +923,7 @@
         } else {
           mountModalButtonsInline(null);
         }
+        root.classList.toggle('dwd-native-fullscreen', !!document.fullscreenElement);
       }
       if (placement !== prevPlacement || mode !== prevMode) {
         window.dispatchEvent(new CustomEvent('dwd-float-placement', { detail: { placement: placement, mode: mode } }));
@@ -908,7 +974,11 @@
     }
     function bindMutationTargets() {
       if (!window.MutationObserver) return;
-      var nodes = [document.getElementById('douyin-right-container'), document.querySelector('.parent-route-container')].concat([].slice.call(document.querySelectorAll('.xgplayer-playswitch, .xgplayer-controls, .xgplayer')));
+      var nodes = [
+        document.getElementById('douyin-right-container'),
+        document.querySelector('.parent-route-container'),
+        document.fullscreenElement
+      ].concat([].slice.call(document.querySelectorAll('.xgplayer-playswitch, .xgplayer-controls, .xgplayer, [data-e2e="feed-active-video"]')));
       nodes.forEach(function (node) {
         if (!node) return;
         if (observedNodes instanceof WeakSet) {
@@ -921,7 +991,7 @@
         if (!window.__DWD_FLOAT_OBSERVER__) {
           window.__DWD_FLOAT_OBSERVER__ = new MutationObserver(scheduleSync);
         }
-        window.__DWD_FLOAT_OBSERVER__.observe(node, { attributes: true, attributeFilter: ['style', 'class'] });
+        window.__DWD_FLOAT_OBSERVER__.observe(node, { attributes: true, attributeFilter: ['style', 'class', 'data-e2e'] });
       });
       if (window.__DWD_FLOAT_RO__) {
         [].slice.call(document.querySelectorAll('aside')).forEach(function (aside) {
@@ -977,9 +1047,20 @@
     document.addEventListener('transitionstart', onTransition, true);
     document.addEventListener('transitionend', onTransition, true);
     document.addEventListener('transitioncancel', onTransition, true);
-    ['play', 'pause', 'loadedmetadata'].forEach(function (type) {
-      document.addEventListener(type, scheduleSync, true);
+    ['play', 'playing', 'pause', 'loadedmetadata', 'loadeddata'].forEach(function (type) {
+      document.addEventListener(type, function () {
+        if (api.placement === 'modal') bindMutationTargets();
+        scheduleSync();
+      }, true);
     });
+    var wheelTimer1 = 0, wheelTimer2 = 0;
+    document.addEventListener('wheel', function () {
+      if (api.placement !== 'modal') return;
+      if (wheelTimer1) clearTimeout(wheelTimer1);
+      if (wheelTimer2) clearTimeout(wheelTimer2);
+      wheelTimer1 = setTimeout(function () { wheelTimer1 = 0; bindMutationTargets(); scheduleSync(); }, 120);
+      wheelTimer2 = setTimeout(function () { wheelTimer2 = 0; bindMutationTargets(); scheduleSync(); }, 340);
+    }, { capture: true, passive: true });
     document.addEventListener('pointerdown', function (ev) {
       var t = ev.target;
       if (t && t.closest && api.placement !== 'modal' && t.closest('aside, [data-e2e="im-dialog"]')) {
@@ -1015,6 +1096,13 @@
         setTimeout(scheduleSync, 260);
       }
     }, true);
+    document.addEventListener('fullscreenchange', function () {
+      if (document.documentElement) {
+        document.documentElement.classList.toggle('dwd-native-fullscreen', !!document.fullscreenElement);
+      }
+      nativeMovingUntil = 0;
+      sync(true, true);
+    });
     window.addEventListener('resize', function () { nativeMovingUntil = 0; sync(true, true); }, { passive: true });
     window.addEventListener('popstate', function () { setTimeout(function () { sync(true, true); bindMutationTargets(); }, 300); });
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
@@ -1033,7 +1121,7 @@
     var dockEl = null, videoGroup = null, sepEl = null, globalGroup = null;
     var items = new Map();
     var openPopups = new Set();
-    var modalBtns = {};
+    var modalBtns = sharedModalBtns;
 
     function ensureDock() {
       if (dockEl && dockEl.isConnected) return dockEl;
@@ -1082,34 +1170,44 @@
     function applyPatch(entry, patch) {
       if (!entry || !entry.el || !patch) return;
       var el = entry.el;
-      if (typeof patch.visible === 'boolean') el.classList.toggle('is-hidden', !patch.visible);
-      if (typeof patch.active === 'boolean') el.classList.toggle('is-active', patch.active);
+      var mb = modalBtns[entry.id] || null;
+      if (typeof patch.visible === 'boolean') {
+        el.classList.toggle('is-hidden', !patch.visible);
+        if (mb) mb.classList.toggle('is-hidden', !patch.visible);
+      }
+      if (typeof patch.active === 'boolean') {
+        el.classList.toggle('is-active', patch.active);
+        if (mb) mb.classList.toggle('is-active', patch.active);
+      }
       if (typeof patch.open === 'boolean') el.classList.toggle('is-open', patch.open);
       if (typeof patch.tip === 'string') {
         el.setAttribute('data-tip', patch.tip);
         el.setAttribute('aria-label', patch.ariaLabel || patch.tip);
       }
       if (typeof patch.ariaLabel === 'string') el.setAttribute('aria-label', patch.ariaLabel);
-      if (typeof patch.ariaPressed === 'string') el.setAttribute('aria-pressed', patch.ariaPressed);
+      if (typeof patch.ariaPressed === 'string') {
+        el.setAttribute('aria-pressed', patch.ariaPressed);
+        if (mb) mb.setAttribute('aria-pressed', patch.ariaPressed);
+      }
       if (typeof patch.ariaExpanded === 'string') el.setAttribute('aria-expanded', patch.ariaExpanded);
       if (typeof patch.iconHtml === 'string') {
         entry.iconWrap.innerHTML = patch.iconHtml;
-        if (modalBtns[entry.id]) modalBtns[entry.id].innerHTML = patch.iconHtml;
+        if (mb) mb.innerHTML = patch.iconHtml;
       }
       if (patch.badge !== undefined) {
         var text = String(patch.badge || '').trim();
         entry.badgeEl.textContent = text;
         entry.badgeEl.classList.toggle('is-show', !!text);
       }
-      if (modalBtns[entry.id] && typeof patch.tip === 'string') {
-        modalBtns[entry.id].title = patch.tip;
-        modalBtns[entry.id].setAttribute('aria-label', patch.tip);
+      if (mb && typeof patch.tip === 'string') {
+        mb.title = patch.tip;
+        mb.setAttribute('aria-label', patch.ariaLabel || patch.tip);
       }
       syncSeparator();
     }
 
     function ensureModalButton(id, iconHtml, tip, onClick) {
-      var domId = id === 'fullscreen' ? 'dwd-modal-fs-btn' : (id === 'download' ? 'dwd-modal-dl-btn' : '');
+      var domId = id === 'fullscreen' ? 'dwd-modal-fs-btn' : (id === 'download' ? 'dwd-modal-dl-btn' : (id === 'pip' ? 'dwd-modal-pip-btn' : ''));
       if (!domId || !document.documentElement) return null;
       if (modalBtns[id] && modalBtns[id].isConnected) return modalBtns[id];
       var mb = document.createElement('button');
@@ -1119,6 +1217,9 @@
       mb.title = tip || '';
       mb.setAttribute('aria-label', tip || id);
       mb.innerHTML = iconHtml || '';
+      ['pointerdown', 'mousedown'].forEach(function (evName) {
+        mb.addEventListener(evName, function (ev) { ev.stopPropagation(); }, false);
+      });
       mb.addEventListener('click', function (ev) {
         ev.preventDefault();
         ev.stopPropagation();
@@ -1163,8 +1264,11 @@
         };
         items.set(spec.id, entry);
         insertSorted(entry.group === 'video' ? videoGroup : globalGroup, entry);
-        if (spec.id === 'fullscreen' || spec.id === 'download') {
+        if (spec.id === 'fullscreen' || spec.id === 'download' || spec.id === 'pip') {
           ensureModalButton(spec.id, spec.iconHtml, spec.tip, spec.onClick);
+          if (window.__DWD_FLOAT_LAYOUT__ && window.__DWD_FLOAT_LAYOUT__.placement === 'modal' && typeof window.__DWD_FLOAT_LAYOUT__.refresh === 'function') {
+            window.__DWD_FLOAT_LAYOUT__.refresh();
+          }
         }
         applyPatch(entry, spec);
         return btnEl;
