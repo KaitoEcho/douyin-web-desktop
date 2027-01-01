@@ -137,6 +137,7 @@ app/userscripts/     按序注入的页面脚本（00 伴侣胶囊与设置、16
 app/assets/          应用图标
 scripts/             构建、Ed25519 签名、验签、正式发布脚本与单元测试
 docs/                交接手册、发布检查、专题研发与依赖说明
+knowledge/           抖音网页端与 WebView2 纯定理知识库（按领域分卷）
 releases/            PACKAGE_SHA256.txt（由发布脚本维护）
 ```
 
@@ -157,7 +158,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -Preflig
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -NotesFile <notes.md> -Publish
 ```
 
-接手维护请先阅读 [AGENTS.md](AGENTS.md)、[docs/HANDOVER.md](docs/HANDOVER.md)、[docs/douyin-web-notes.md](docs/douyin-web-notes.md)（抖音网页端底层逻辑与避坑知识库，排障前先查阅，实测新机制后顺手补充）与 [RELEASING.md](RELEASING.md)；完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。
+接手维护请先阅读 [AGENTS.md](AGENTS.md)、[docs/HANDOVER.md](docs/HANDOVER.md)、[knowledge/README.md](knowledge/README.md) 与 [RELEASING.md](RELEASING.md)；完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 知识库（抖音网页端定理）
+
+[knowledge/README.md](knowledge/README.md) 汇总了本项目实测沉淀的抖音网页端与 WebView2 底层定理（去语境化、按领域拆卷），覆盖风控与全屏布局、私信消息流、直播与下载/PiP、WebView2 启动与缓存规则；排障前按关键词只读相关分卷，实测发现新规律后同步增补。
 
 ## 实验性适配与后续候选
 

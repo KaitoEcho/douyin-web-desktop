@@ -6,7 +6,7 @@
 
 1. 想了解用户-facing 功能：读 [README.md](README.md)。
 2. 准备改代码：读 [docs/HANDOVER.md](docs/HANDOVER.md)（初心、架构、偏好边界、踩坑、未解问题、验收入口）。
-3. 排查抖音网页端 UI/DOM/交互/风控问题前：先读 [docs/douyin-web-notes.md](docs/douyin-web-notes.md)；每次实测发现新机制或踩坑时顺手增补/修正对应条目。
+3. 涉及抖音网页端 UI、DOM、播放器、私信、直播、下载或启动注入：先按 [knowledge/README.md](knowledge/README.md) 关键词只读相关分卷。
 4. 涉及版本号、构建、签名、Release：必须先读 [RELEASING.md](RELEASING.md)。
 5. 查历史决策：先看 [CHANGELOG.md](CHANGELOG.md) 与 `docs/`；不要从旧聊天或过期注释猜现状。
 
@@ -23,6 +23,9 @@
 - 小步、最小有效改动；先看相关代码和测试，不为凑提交升级依赖或重构无关模块。
 - 修改 Rust 后运行 `cargo test --manifest-path src-launcher\Cargo.toml`；修改注入脚本运行 `node --check` 并真实加载 WebView 验收关键交互。
 - 偏好存储、全屏状态、更新路径属于高风险区：至少覆盖 HANDOVER §7 对应实测；必要时请独立子代理只读审查。
+- **知识库铁律（任务前检索 / 任务后沉淀）**：
+  - 任务前：涉及抖音网页端 UI、DOM、播放器、私信、直播、下载或启动注入时，先按关键词检索 `knowledge/`（只读相关分卷），直接套用已有定理。
+  - 任务后：每次更新/修复验证完成后，检查是否发现了新的通用底层规律；有则提炼为去语境化的纯定理写入对应分卷并同步 [knowledge/README.md](knowledge/README.md) 索引，无则不加。
 - 新功能/设置/快捷键同步 README 与 CHANGELOG；架构、设计取舍、踩坑、未解问题同步 `docs/HANDOVER.md`。不要把长篇细节堆回 README 首页。
 - README 主页必须按受众分区：主要面向准备下载、安装和使用的普通用户，靠前只放产品定位、下载与运行、界面与快捷键、稳定用户功能、隐私与常见问题等 user-facing 内容；实验性/未完成项目、研究记录、候选功能清单、架构取舍、内部验收标准等面向开发者或 AI 的内容统一放到 README 偏下位置（「源码与开发」之后、许可声明之前）或链接到 `docs/`，不得夹在用户功能之间或堆在首页上半部分。新增或移动板块前先判断受众。
 
