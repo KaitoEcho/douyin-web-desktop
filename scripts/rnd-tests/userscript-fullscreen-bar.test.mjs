@@ -391,14 +391,15 @@ test('00-gm-shim: mounts download, fullscreen, and pip inside #dwd-modal-btn-gro
     onClick: () => { pipClicks++; }
   });
 
-  const { grid, cleanBtn } = attachFullscreenPlayer(dom.doc, { nativeFullscreen: true });
+  const { grid, contBtn } = attachFullscreenPlayer(dom.doc, { nativeFullscreen: true });
   sandbox.window.__DWD_FLOAT_LAYOUT__.refresh();
 
   assert.equal(sandbox.window.__DWD_FLOAT_LAYOUT__.placement, 'modal');
   const group = dom.doc.getElementById('dwd-modal-btn-group');
   assert.ok(group, 'modal button group should exist');
   assert.equal(group.parentElement, grid);
-  assert.equal(group.previousSibling, cleanBtn, 'group should be placed immediately after 清屏 in row-reverse grid');
+  assert.equal(group.previousSibling, contBtn, 'group should be appended at end of row-reverse grid (visually left of 连播)');
+  assert.equal(group.nextSibling, null);
   assert.deepEqual(
     group.children.map((c) => c.id),
     ['dwd-modal-dl-btn', 'dwd-modal-fs-btn', 'dwd-modal-pip-btn']
@@ -551,10 +552,10 @@ test('00-gm-shim: migrates #dwd-modal-btn-group to active slide .xg-right-grid o
   assert.equal(groups.length, 1, 'should never duplicate #dwd-modal-btn-group');
   assert.equal(groups[0], group1, 'should migrate the exact same group node');
   assert.equal(group1.parentElement, s2.grid, 'group should now be mounted in slide2 active .xg-right-grid');
-  assert.equal(group1.previousSibling, s2.cleanBtn);
+  assert.equal(group1.nextSibling, null, 'group should be appended at end of active .xg-right-grid');
 });
 
-test('00-gm-shim: hides #layoutSideCard strictly via dwd-native-fullscreen without data-dwd-fs-* layout overrides', () => {
+test('00-gm-shim: hides .xgplayer-fullscreen without dead dwd-native-fullscreen, #layoutSideCard, or data-dwd-fs-* overrides', () => {
   const dom = createMiniDom();
   const sandbox = createSandbox(dom);
   vm.runInNewContext(fs.readFileSync(shimPath, 'utf8'), sandbox, { filename: '00-gm-shim.js' });
@@ -591,9 +592,12 @@ test('00-gm-shim: hides #layoutSideCard strictly via dwd-native-fullscreen witho
   splitWrapper.appendChild(imDialog);
   dom.doc.body.appendChild(splitWrapper);
 
-  // Verify style strictly keeps #layoutSideCard hide rule and has zero data-dwd-fs-* overrides.
+  // Verify style hides .xgplayer-fullscreen and has no #layoutSideCard hide rule, slideList stretch rule, or data-dwd-fs-* overrides.
   const floatStyle = dom.doc.getElementById('dwd-float-layout-style');
-  assert.ok(floatStyle && floatStyle.textContent.includes('html.dwd-native-fullscreen #layoutSideCard { display: none !important; }'));
+  assert.ok(floatStyle && floatStyle.textContent.includes('.xgplayer-fullscreen { display: none !important; }'));
+  assert.equal(floatStyle.textContent.includes('#layoutSideCard'), false);
+  assert.equal(floatStyle.textContent.includes('slideList'), false);
+  assert.equal(floatStyle.textContent.includes('fullscreen_capture'), false);
   assert.equal(floatStyle.textContent.includes('data-dwd-fs-ancestor'), false);
   assert.equal(floatStyle.textContent.includes('data-dwd-fs-player'), false);
 
@@ -610,20 +614,76 @@ test('00-gm-shim: hides #layoutSideCard strictly via dwd-native-fullscreen witho
   sandbox.window.__DWD_FLOAT_LAYOUT__.refresh();
   assert.equal(dom.doc.documentElement.classList.contains('dwd-native-fullscreen'), false);
 
-  // 2) Native fullscreen sets dwd-native-fullscreen and keeps it steady even when modalBar temporarily disappears during slide switch.
+  // Native fullscreen no longer toggles dead dwd-native-fullscreen or adds data-dwd-fs-* overrides.
   dom.doc.fullscreenElement = splitWrapper;
   dom.doc.dispatchEvent({ type: 'fullscreenchange' });
-  assert.equal(dom.doc.documentElement.classList.contains('dwd-native-fullscreen'), true);
+  assert.equal(dom.doc.documentElement.classList.contains('dwd-native-fullscreen'), false);
   assert.equal(xgplayer.getAttribute('data-dwd-fs-player'), null);
   assert.equal(modalPlayer.getAttribute('data-dwd-fs-ancestor'), null);
 
-  // Simulate transient slide switch where grid is temporarily offscreen.
-  grid._rect = { left: 320, top: -200, right: 844, bottom: -164, width: 524, height: 36 };
-  sandbox.window.__DWD_FLOAT_LAYOUT__.refresh();
-  assert.equal(dom.doc.documentElement.classList.contains('dwd-native-fullscreen'), true, 'must not flicker off while document.fullscreenElement is active');
-
-  // Exiting native fullscreen removes dwd-native-fullscreen cleanly.
   dom.doc.fullscreenElement = null;
   dom.doc.dispatchEvent({ type: 'fullscreenchange' });
   assert.equal(dom.doc.documentElement.classList.contains('dwd-native-fullscreen'), false);
+});
+
+test('00-gm-shim: blocks bare H key outside editable inputs and keeps #dwd-modal-fs-btn exitFullscreen fallback', () => {
+  const dom = createMiniDom();
+  let exitCalls = 0;
+  dom.doc.exitFullscreen = () => {
+    exitCalls++;
+    dom.doc.fullscreenElement = null;
+    return Promise.resolve();
+  };
+  const sandbox = createSandbox(dom);
+  vm.runInNewContext(fs.readFileSync(shimPath, 'utf8'), sandbox, { filename: '00-gm-shim.js' });
+
+  const { player } = attachFullscreenPlayer(dom.doc, { nativeFullscreen: true });
+
+  // Bare H outside input must be prevented and stopped.
+  const makeKeyEv = (key, target) => ({
+    type: 'keydown',
+    key,
+    target,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+    shiftKey: false,
+    prevented: false,
+    stopped: false,
+    preventDefault() { this.prevented = true; },
+    stopPropagation() { this.stopped = true; }
+  });
+  const bodyKey = makeKeyEv('h', dom.doc.body);
+  dom.doc.dispatchEvent(bodyKey);
+  assert.equal(bodyKey.prevented, true);
+  assert.equal(bodyKey.stopped, true);
+
+  // Typing H inside input/textarea/contenteditable must NOT be blocked.
+  const input = dom.doc.createElement('input');
+  const inputKey = makeKeyEv('h', input);
+  dom.doc.dispatchEvent(inputKey);
+  assert.equal(inputKey.prevented, false);
+
+  const editable = dom.doc.createElement('div');
+  editable.isContentEditable = true;
+  const editKey = makeKeyEv('H', editable);
+  dom.doc.dispatchEvent(editKey);
+  assert.equal(editKey.prevented, false);
+
+  // Y key (webpage fullscreen) and IME composing H must NOT be blocked.
+  const yKey = makeKeyEv('y', dom.doc.body);
+  dom.doc.dispatchEvent(yKey);
+  assert.equal(yKey.prevented, false);
+
+  const compKey = Object.assign(makeKeyEv('h', dom.doc.body), { isComposing: true });
+  dom.doc.dispatchEvent(compKey);
+  assert.equal(compKey.prevented, false);
+
+  // Fallback: clicking #dwd-modal-fs-btn while document.fullscreenElement is active exits native fullscreen.
+  dom.doc.fullscreenElement = player;
+  sandbox.window.__DWD_FLOAT_LAYOUT__.refresh();
+  const modalFsBtn = dom.doc.getElementById('dwd-modal-fs-btn');
+  assert.ok(modalFsBtn, '#dwd-modal-fs-btn should exist');
+  modalFsBtn.dispatchEvent({ type: 'click' });
+  assert.equal(exitCalls, 1, 'clicking #dwd-modal-fs-btn in native fullscreen must exit fullscreen first');
 });

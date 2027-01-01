@@ -11,7 +11,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -28,8 +28,11 @@ use windows::Win32::Graphics::Dwm::{
     DWMWCP_DEFAULT, DWMWCP_DONOTROUND, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, HBRUSH, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
+    GetMonitorInfoW, InvalidateRect, MonitorFromRect, MonitorFromWindow, SelectObject, SetBkMode,
+    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_DONTCARE, FW_NORMAL, HBRUSH, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
@@ -53,7 +56,12 @@ const TARGET_URL: &str = "https://www.douyin.com/?recommend=1";
 const WM_APP_POST_JSON: u32 = WM_APP + 1;
 const WM_APP_PIP_WHEEL: u32 = WM_APP + 2;
 const WM_DWD_SWITCH_ACCOUNT: u32 = WM_APP + 21;
+const WM_DWD_INJECT_SCRIPT: u32 = WM_APP + 22;
+const WM_DWD_FALLBACK_T1: u32 = WM_APP + 23;
 const PIP_PIN_TIMER_ID: usize = 0x4450;
+const SPLASH_HIDE_TIMER_ID: usize = 0x4451;
+const SPLASH_CONTENT_DELAY_MS: u32 = 120;
+const SPLASH_FALLBACK_MS: u32 = 6000;
 const PIP_PIN_MAX_HOLD_MS: u64 = 8000;
 const PIP_PIN_RELEASE_GRACE_MS: u64 = 1200;
 static TRACE_T0: OnceLock<Instant> = OnceLock::new();
@@ -722,6 +730,10 @@ struct AppState {
     data_dir: PathBuf,
     profile_dir: PathBuf,
     prefs: Arc<Mutex<prefs::Prefs>>,
+    script_store: Arc<Vec<(String, String)>>,
+    nav_generation: Cell<u64>,
+    injected_groups: RefCell<HashSet<String>>,
+    cache_alert_checked: Cell<bool>,
     init_script: RefCell<Option<std::thread::JoinHandle<String>>>,
     environment: RefCell<Option<ICoreWebView2Environment>>,
     controller: RefCell<Option<ICoreWebView2Controller>>,
@@ -734,6 +746,107 @@ struct AppState {
     pip_layout_landscape: Cell<Option<PipRect>>,
     pip_layout_portrait: Cell<Option<PipRect>>,
     minimized: Cell<bool>,
+    splash_active: Cell<bool>,
+    splash_icon: HICON,
+}
+
+fn dismiss_splash(state: &AppState) {
+    if !state.splash_active.replace(false) {
+        return;
+    }
+    unsafe {
+        let _ = KillTimer(Some(state.hwnd), SPLASH_HIDE_TIMER_ID);
+    }
+    if let Some(ctrl) = state.controller.borrow().as_ref() {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(state.hwnd, &mut rc);
+            let _ = ctrl.SetBounds(rc);
+            let _ = ctrl.SetIsVisible(true);
+        }
+    }
+    unsafe {
+        let _ = InvalidateRect(Some(state.hwnd), None, false);
+    }
+    startup_log(&state.data_dir, "splash dismissed");
+}
+
+fn paint_splash(hwnd: HWND, icon: HICON) {
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        if hdc.is_invalid() {
+            return;
+        }
+        let mut rc = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rc);
+        let bg = CreateSolidBrush(COLORREF(0x00100F0F));
+        let _ = FillRect(hdc, &rc, bg);
+        let _ = DeleteObject(bg.into());
+
+        let cx = (rc.left + rc.right) / 2;
+        let cy = (rc.top + rc.bottom) / 2;
+        let has_icon = !icon.is_invalid();
+        if has_icon {
+            let icon_size = 48;
+            let _ = DrawIconEx(
+                hdc,
+                cx - icon_size / 2,
+                cy - icon_size - 6,
+                icon,
+                icon_size,
+                icon_size,
+                0,
+                None,
+                DI_NORMAL,
+            );
+        }
+
+        let font_name = w!("Microsoft YaHei UI");
+        let hfont = CreateFontW(
+            -15,
+            0,
+            0,
+            0,
+            FW_NORMAL.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+            font_name,
+        );
+        let old_font = if !hfont.is_invalid() {
+            Some(SelectObject(hdc, hfont.into()))
+        } else {
+            None
+        };
+        let _ = SetBkMode(hdc, TRANSPARENT);
+        let _ = SetTextColor(hdc, COLORREF(0x00AAA1A1));
+        let mut text_rc = RECT {
+            left: rc.left,
+            top: if has_icon { cy + 8 } else { cy - 14 },
+            right: rc.right,
+            bottom: if has_icon { cy + 36 } else { cy + 14 },
+        };
+        let mut label: Vec<u16> = "正在连接抖音…".encode_utf16().collect();
+        let _ = DrawTextW(
+            hdc,
+            &mut label,
+            &mut text_rc,
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+        );
+        if let Some(prev) = old_font {
+            let _ = SelectObject(hdc, prev);
+        }
+        if !hfont.is_invalid() {
+            let _ = DeleteObject(hfont.into());
+        }
+        let _ = EndPaint(hwnd, &ps);
+    }
 }
 
 struct FullscreenBackup {
@@ -755,6 +868,151 @@ struct HttpReq {
 struct SwitchAccountPayload {
     profile_name: String,
     cleanup_profile: Option<String>,
+}
+
+struct InjectScriptPayload {
+    nav_gen: u64,
+    group: String,
+    name: String,
+    code: String,
+}
+
+fn post_inject_script(hwnd_raw: usize, payload: InjectScriptPayload) {
+    let ptr = Box::into_raw(Box::new(payload)) as isize;
+    if unsafe {
+        PostMessageW(
+            Some(HWND(hwnd_raw as *mut _)),
+            WM_DWD_INJECT_SCRIPT,
+            WPARAM(0),
+            LPARAM(ptr),
+        )
+    }
+    .is_err()
+    {
+        unsafe {
+            drop(Box::from_raw(ptr as *mut InjectScriptPayload));
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScriptTier {
+    T0,
+    T1,
+    T2Emoji,
+    T2Im,
+    T2Live,
+}
+
+fn classify_script_tier(name: &str) -> ScriptTier {
+    match name {
+        "00-gm-shim.js" | "11-akface-fullscreen.user.js" => ScriptTier::T0,
+        "21-emoji-manager.js" => ScriptTier::T2Emoji,
+        "26-im-batch-react.user.js"
+        | "27-im-chat-export.user.js"
+        | "28-im-video8-fallback.user.js" => ScriptTier::T2Im,
+        "29-live-record.user.js" => ScriptTier::T2Live,
+        _ => ScriptTier::T1,
+    }
+}
+
+fn t1_batch_index(name: &str) -> usize {
+    match name {
+        "16-save-video.js" | "22-ab-loop.user.js" | "23-pip.user.js" => 0,
+        "10-frequenk-enhancer.user.js" => 1,
+        _ => 2,
+    }
+}
+
+fn wrap_injected_script(tier: &str, name: &str, code: &str, tracing: bool) -> String {
+    let name_js = serde_json::to_string(name).unwrap_or_else(|_| "\"unknown.js\"".to_string());
+    if tracing {
+        format!(
+            "(function(){{if(window.top!==window.self)return;try{{var __dqs=performance.now();\n{code}\n;try{{window.__dqTrace&&window.__dqTrace(\"script {tier} \"+{name_js},__dqs);}}catch(e){{}}}}catch(e){{console.error(\"[inject {tier}] \"+{name_js},e)}}}})();"
+        )
+    } else {
+        format!(
+            "(function(){{if(window.top!==window.self)return;try{{\n{code}\n;}}catch(e){{console.error(\"[inject {tier}] \"+{name_js},e)}}}})();"
+        )
+    }
+}
+
+fn dispatch_script_group(state: &Rc<AppState>, group: &str) {
+    let target_tier = match group {
+        "t1" => ScriptTier::T1,
+        "emoji" => ScriptTier::T2Emoji,
+        "im" => ScriptTier::T2Im,
+        "live" => ScriptTier::T2Live,
+        _ => return,
+    };
+    if !state.injected_groups.borrow_mut().insert(group.to_string()) {
+        return;
+    }
+    let disabled: HashSet<String> = state
+        .prefs
+        .lock()
+        .map(|g| g.disabled_scripts.iter().cloned().collect())
+        .unwrap_or_default();
+    let mut selected: Vec<(usize, String, String)> = state
+        .script_store
+        .iter()
+        .filter(|(name, _)| classify_script_tier(name) == target_tier && !disabled.contains(name))
+        .map(|(name, code)| {
+            let batch = if target_tier == ScriptTier::T1 {
+                t1_batch_index(name)
+            } else {
+                0
+            };
+            (batch, name.clone(), code.clone())
+        })
+        .collect();
+    if selected.is_empty() {
+        return;
+    }
+    selected.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let names_log: Vec<&str> = selected.iter().map(|(_, n, _)| n.as_str()).collect();
+    prefs::log_line(
+        &state.data_dir,
+        &format!("[inject] dispatch group={group} scripts=[{}]", names_log.join(",")),
+    );
+    let nav_gen = state.nav_generation.get();
+    let hwnd_raw = state.hwnd.0 as usize;
+    let group_s = group.to_string();
+    let tracing = trace_enabled();
+    if target_tier == ScriptTier::T1 {
+        std::thread::spawn(move || {
+            let mut last_batch = 0usize;
+            for (idx, (batch, name, code)) in selected.into_iter().enumerate() {
+                if idx > 0 && batch != last_batch {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                last_batch = batch;
+                let wrapped = wrap_injected_script(&group_s, &name, &code, tracing);
+                post_inject_script(
+                    hwnd_raw,
+                    InjectScriptPayload {
+                        nav_gen,
+                        group: group_s.clone(),
+                        name,
+                        code: wrapped,
+                    },
+                );
+            }
+        });
+    } else {
+        for (_, name, code) in selected {
+            let wrapped = wrap_injected_script(&group_s, &name, &code, tracing);
+            post_inject_script(
+                hwnd_raw,
+                InjectScriptPayload {
+                    nav_gen,
+                    group: group_s.clone(),
+                    name,
+                    code: wrapped,
+                },
+            );
+        }
+    }
 }
 
 fn post_switch_account(hwnd: HWND, profile_name: String, cleanup_profile: Option<String>) {
@@ -1288,18 +1546,6 @@ fn execute_http(req: HttpReq) -> std::result::Result<Value, String> {
     })
 }
 
-fn run_at_of(content: &str) -> &str {
-    for line in content.lines().take(40) {
-        if let Some(idx) = line.find("@run-at") {
-            let rest = line[idx + 7..].trim();
-            if let Some(tok) = rest.split_whitespace().next() {
-                return tok;
-            }
-        }
-    }
-    "document-idle"
-}
-
 fn build_init_script(
     app_dir: &Path,
     prefs: &prefs::Prefs,
@@ -1355,6 +1601,11 @@ fn build_init_script(
         try { window.dispatchEvent(new CustomEvent('dwd-live-rec-progress', { detail: m })); } catch (err) {}
         return;
       }
+      if (m.type === 'cacheAlert') {
+        window.__DWD_CACHE_ALERT__ = m.payload || null;
+        try { window.dispatchEvent(new CustomEvent('dwd-cache-alert', { detail: m.payload || null })); } catch (err) {}
+        return;
+      }
       if (m.type !== 'rpc' || !m.id) return;
       var cb = pending[m.id];
       if (!cb) return;
@@ -1375,6 +1626,11 @@ fn build_init_script(
   window.__dyCopyLoginCookies = function() { return rpc('copyLoginCookies', null); };
   window.__dyGetCacheInfo = function() { return rpc('getCacheInfo', null); };
   window.__dyRestartAndCleanCache = function() { return rpc('restartAndCleanCache', null); };
+  window.__dyRequestScripts = function(group) {
+    try {
+      window.chrome.webview.postMessage(JSON.stringify({ type: 'requestScripts', payload: String(group || '') }));
+    } catch (e) {}
+  };
   window.__dyLiveRec = function(action, payload) {
     var map = { start: 'liveRecStart', stop: 'liveRecStop', status: 'liveRecStatus', openDir: 'liveRecOpenDir' };
     var t = map[String(action || '')];
@@ -1496,33 +1752,20 @@ fn build_init_script(
     };
 
     let tracing = trace_enabled();
-    let mut early_blocks = Vec::new();
-    let mut late_blocks = Vec::new();
-    let mut early_names = Vec::new();
-    let mut late_names = Vec::new();
+    let mut t0_blocks = Vec::new();
+    let mut t0_names = Vec::new();
+    let mut deferred_count = 0usize;
     let mut total_bytes: usize = bridge.len() + 4096;
 
     for (name, code) in loaded_scripts {
-        let is_early = name.starts_with("00-") || run_at_of(&code) == "document-start";
-        let kind = if is_early { "early" } else { "late" };
-        let name_js = serde_json::to_string(&name).unwrap_or_else(|_| "\"unknown.js\"".to_string());
-        let wrapped = if tracing {
-            format!(
-                "(function(){{try{{var __dqs=performance.now();\n{code}\n;try{{window.__dqTrace&&window.__dqTrace(\"script {kind} \"+{name_js},__dqs);}}catch(e){{}}}}catch(e){{console.error(\"[inject {kind}] \"+{name_js},e)}}}})();"
-            )
-        } else {
-            format!(
-                "(function(){{try{{\n{code}\n;}}catch(e){{console.error(\"[inject {kind}] \"+{name_js},e)}}}})();"
-            )
-        };
-        total_bytes += wrapped.len() + 1;
-        if is_early {
-            early_names.push(name);
-            early_blocks.push(wrapped);
-        } else {
-            late_names.push(name);
-            late_blocks.push(wrapped);
+        if classify_script_tier(&name) != ScriptTier::T0 {
+            deferred_count += 1;
+            continue;
         }
+        let wrapped = wrap_injected_script("t0", &name, &code, tracing);
+        total_bytes += wrapped.len() + 1;
+        t0_names.push(name);
+        t0_blocks.push(wrapped);
     }
 
     let trace_fn = if tracing {
@@ -1532,34 +1775,21 @@ fn build_init_script(
     };
     let early_js = if tracing {
         format!(
-            "(function(){{if(window.top!==window.self)return;var __dqe=performance.now();try{{\n{}\n}}catch(e){{console.error(\"[inject] early block error\",e)}}try{{window.__dqTrace&&window.__dqTrace(\"early-total\",__dqe);}}catch(e){{}}}})();",
-            early_blocks.join("\n")
+            "(function(){{if(window.top!==window.self)return;var __dqe=performance.now();try{{\n{}\n}}catch(e){{console.error(\"[inject] t0 block error\",e)}}try{{window.__dqTrace&&window.__dqTrace(\"t0-total\",__dqe);}}catch(e){{}}}})();",
+            t0_blocks.join("\n")
         )
     } else {
         format!(
-            "(function(){{if(window.top!==window.self)return;try{{\n{}\n}}catch(e){{console.error(\"[inject] early block error\",e)}}}})();",
-            early_blocks.join("\n")
-        )
-    };
-    let late_js = if late_blocks.is_empty() {
-        String::new()
-    } else if tracing {
-        format!(
-            "(function(){{if(window.top!==window.self)return;function __run(){{var __dql=performance.now();try{{\n{}\n}}catch(e){{console.error(\"[inject] late error\",e)}}try{{window.__dqTrace&&window.__dqTrace(\"late-total\",__dql);}}catch(e){{}}}}function __sched(){{setTimeout(__run,0)}}if(document.readyState===\"loading\"){{document.addEventListener(\"DOMContentLoaded\",__sched,{{once:true}})}}else{{__sched()}}}})();",
-            late_blocks.join("\n")
-        )
-    } else {
-        format!(
-            "(function(){{if(window.top!==window.self)return;function __run(){{try{{\n{}\n}}catch(e){{console.error(\"[inject] late error\",e)}}}}function __sched(){{setTimeout(__run,0)}}if(document.readyState===\"loading\"){{document.addEventListener(\"DOMContentLoaded\",__sched,{{once:true}})}}else{{__sched()}}}})();",
-            late_blocks.join("\n")
+            "(function(){{if(window.top!==window.self)return;try{{\n{}\n}}catch(e){{console.error(\"[inject] t0 block error\",e)}}}})();",
+            t0_blocks.join("\n")
         )
     };
     prefs::log_line(
         data_dir,
         &format!(
-            "init: early[{}] late[{}]",
-            early_names.join(","),
-            late_names.join(",")
+            "init: t0[{}] deferred={} (on-demand via ExecuteScript)",
+            t0_names.join(","),
+            deferred_count
         ),
     );
 
@@ -1582,8 +1812,6 @@ fn build_init_script(
     out.push_str(trace_fn);
     out.push('\n');
     out.push_str(&early_js);
-    out.push('\n');
-    out.push_str(&late_js);
     out.push('\n');
     out
 }
@@ -2165,6 +2393,11 @@ fn handle_web_message(state: &Rc<AppState>, source: &str, raw: &str) {
                 }
             }
         }
+        "requestScripts" => {
+            if let Some(group) = msg.get("payload").and_then(|v| v.as_str()) {
+                dispatch_script_group(state, group);
+            }
+        }
         "getCacheInfo" => {
             let data_dir = state.data_dir.clone();
             let profile_dir = prefs::resolve_profile_dir(&data_dir);
@@ -2180,6 +2413,9 @@ fn handle_web_message(state: &Rc<AppState>, source: &str, raw: &str) {
                         "result": {
                             "ok": true,
                             "cleanableBytes": info.cleanable_bytes,
+                            "cacheAndCodeCacheBytes": info.cache_and_code_cache_bytes,
+                            "thresholdBytes": prefs::CACHE_WARN_THRESHOLD_BYTES,
+                            "exceedsThreshold": info.exceeds_threshold,
                             "dataBytes": info.data_bytes,
                             "logBytes": info.log_bytes,
                             "lastCleanedBytes": info.last_cleaned_bytes
@@ -2457,7 +2693,15 @@ fn attach_controller(state_env: Rc<AppState>, env: ICoreWebView2Environment, pro
                         let mut rc = RECT::default();
                         let _ = GetClientRect(state_ctrl.hwnd, &mut rc);
                         let _ = ctrl.SetBounds(rc);
-                        let _ = ctrl.SetIsVisible(true);
+                        let _ = ctrl.SetIsVisible(!state_ctrl.splash_active.get());
+                        if state_ctrl.splash_active.get() {
+                            let _ = SetTimer(
+                                Some(state_ctrl.hwnd),
+                                SPLASH_HIDE_TIMER_ID,
+                                SPLASH_FALLBACK_MS,
+                                None,
+                            );
+                        }
                         if let Ok(settings) = wv.Settings() {
                             let _ = settings.SetAreDefaultContextMenusEnabled(true);
                             let _ = settings.SetIsStatusBarEnabled(false);
@@ -2633,6 +2877,8 @@ fn attach_controller(state_env: Rc<AppState>, env: ICoreWebView2Environment, pro
                       let state_nav = state_ctrl.clone();
                       let mut tok_ns = 0i64;
                       let h_ns = NavigationStartingEventHandler::create(Box::new(move |_, _| {
+                          state_nav.nav_generation.set(state_nav.nav_generation.get().wrapping_add(1));
+                          state_nav.injected_groups.borrow_mut().clear();
                           state_nav.pip_active.set(false);
                           set_pip_wheel_active(false, state_nav.hwnd, &state_nav.data_dir);
                           stop_pip_pin(&state_nav);
@@ -2643,15 +2889,27 @@ fn attach_controller(state_env: Rc<AppState>, env: ICoreWebView2Environment, pro
                         let _ = wv.add_NavigationStarting(&h_ns, &mut tok_ns);
                     }
                     let d2 = state_ctrl.data_dir.clone();
+                    let state_cl = state_ctrl.clone();
                     let mut tok_cl = 0i64;
                     let h_cl = ContentLoadingEventHandler::create(Box::new(move |_, _| {
                         startup_log(&d2, "event ContentLoading");
+                        if state_cl.splash_active.get() {
+                            unsafe {
+                                let _ = SetTimer(
+                                    Some(state_cl.hwnd),
+                                    SPLASH_HIDE_TIMER_ID,
+                                    SPLASH_CONTENT_DELAY_MS,
+                                    None,
+                                );
+                            }
+                        }
                         Ok(())
                     }));
                     unsafe {
                         let _ = wv.add_ContentLoading(&h_cl, &mut tok_cl);
                     }
                     let d3 = state_ctrl.data_dir.clone();
+                    let state_nc = state_ctrl.clone();
                     let mut tok_nc = 0i64;
                     let h_nc = NavigationCompletedEventHandler::create(Box::new(
                         move |_, args| {
@@ -2671,6 +2929,50 @@ fn attach_controller(state_env: Rc<AppState>, env: ICoreWebView2Environment, pro
                                     error
                                 ),
                             );
+                            dismiss_splash(&state_nc);
+                            if success.as_bool() {
+                                let nav_gen = state_nc.nav_generation.get();
+                                let hwnd_raw = state_nc.hwnd.0 as usize;
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(Duration::from_millis(600));
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            Some(HWND(hwnd_raw as *mut _)),
+                                            WM_DWD_FALLBACK_T1,
+                                            WPARAM(0),
+                                            LPARAM(nav_gen as isize),
+                                        );
+                                    }
+                                });
+                                if !state_nc.cache_alert_checked.replace(true) {
+                                    let data_dir_c = state_nc.data_dir.clone();
+                                    let profile_dir_c = state_nc.profile_dir.clone();
+                                    std::thread::spawn(move || {
+                                        let info = prefs::inspect_cache(&data_dir_c, &profile_dir_c);
+                                        if info.exceeds_threshold {
+                                            prefs::log_line(
+                                                &data_dir_c,
+                                                &format!(
+                                                    "[cache] alert: Cache+CodeCache={}MB > 500MB",
+                                                    info.cache_and_code_cache_bytes / (1024 * 1024)
+                                                ),
+                                            );
+                                        }
+                                        post_json_to_ui(
+                                            hwnd_raw,
+                                            json!({
+                                                "type": "cacheAlert",
+                                                "payload": {
+                                                    "cleanableBytes": info.cleanable_bytes,
+                                                    "cacheAndCodeCacheBytes": info.cache_and_code_cache_bytes,
+                                                    "thresholdBytes": prefs::CACHE_WARN_THRESHOLD_BYTES,
+                                                    "exceedsThreshold": info.exceeds_threshold
+                                                }
+                                            }),
+                                        );
+                                    });
+                                }
+                            }
                             Ok(())
                         },
                     ));
@@ -2679,9 +2981,11 @@ fn attach_controller(state_env: Rc<AppState>, env: ICoreWebView2Environment, pro
                     }
                     if let Ok(wv2) = wv.cast::<ICoreWebView2_2>() {
                         let d4 = state_ctrl.data_dir.clone();
+                        let state_dc = state_ctrl.clone();
                         let mut tok_dc = 0i64;
                         let h_dc = DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
                             startup_log(&d4, "event DOMContentLoaded");
+                            dismiss_splash(&state_dc);
                             Ok(())
                         }));
                         unsafe {
@@ -2800,9 +3104,24 @@ unsafe extern "system" fn wnd_proc(
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
         }
+        WM_PAINT => {
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                if state.splash_active.get() {
+                    paint_splash(hwnd, state.splash_icon);
+                    return LRESULT(0);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_SIZE => {
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
+                if state.splash_active.get() {
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
                 if let Some(ctrl) = state.controller.borrow().as_ref() {
                     let mut rc = RECT::default();
                     unsafe {
@@ -2830,7 +3149,9 @@ unsafe extern "system" fn wnd_proc(
                             if let Some(ctrl) = state.controller.borrow().as_ref() {
                                 let mut rc = RECT::default();
                                 unsafe {
-                                    let _ = ctrl.SetIsVisible(true);
+                                    if !state.splash_active.get() {
+                                        let _ = ctrl.SetIsVisible(true);
+                                    }
                                     let _ = GetClientRect(hwnd, &mut rc);
                                     let _ = ctrl.SetBounds(rc);
                                     let _ = ctrl.NotifyParentWindowPositionChanged();
@@ -2871,9 +3192,13 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_TIMER => {
-            if !ptr.is_null() && wparam.0 == PIP_PIN_TIMER_ID {
+            if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                enforce_pip_pin(state);
+                if wparam.0 == PIP_PIN_TIMER_ID {
+                    enforce_pip_pin(state);
+                } else if wparam.0 == SPLASH_HIDE_TIMER_ID {
+                    dismiss_splash(state);
+                }
             }
             LRESULT(0)
         }
@@ -2906,11 +3231,46 @@ unsafe extern "system" fn wnd_proc(
             }
             LRESULT(0)
         }
+        WM_DWD_INJECT_SCRIPT => {
+            if lparam.0 != 0 {
+                let payload = unsafe { Box::from_raw(lparam.0 as *mut InjectScriptPayload) };
+                if !ptr.is_null() {
+                    let state = unsafe { &*ptr };
+                    if payload.nav_gen == state.nav_generation.get() {
+                        if let Some(wv) = state.webview.borrow().as_ref() {
+                            let h = HSTRING::from(payload.code.as_str());
+                            let res = unsafe { wv.ExecuteScript(&h, None) };
+                            if let Err(e) = res {
+                                prefs::log_line(
+                                    &state.data_dir,
+                                    &format!(
+                                        "[inject] FAIL group={} script={} err={e}",
+                                        payload.group, payload.name
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DWD_FALLBACK_T1 => {
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                if lparam.0 as u64 == state.nav_generation.get() {
+                    dispatch_script_group(state, "t1");
+                }
+            }
+            LRESULT(0)
+        }
         WM_DWD_SWITCH_ACCOUNT => {
             if lparam.0 != 0 {
                 let payload = unsafe { Box::from_raw(lparam.0 as *mut SwitchAccountPayload) };
                 if !ptr.is_null() {
                     let state = unsafe { &*ptr };
+                    state.nav_generation.set(state.nav_generation.get().wrapping_add(1));
+                    state.injected_groups.borrow_mut().clear();
                     state.pip_active.set(false);
                     set_pip_wheel_active(false, state.hwnd, &state.data_dir);
                     stop_pip_pin(state);
@@ -2942,6 +3302,11 @@ unsafe extern "system" fn wnd_proc(
             PIP_MAIN_HWND.store(0, Ordering::Relaxed);
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
+                if state.splash_active.replace(false) {
+                    unsafe {
+                        let _ = KillTimer(Some(state.hwnd), SPLASH_HIDE_TIMER_ID);
+                    }
+                }
                 stop_pip_pin(state);
                 if let Some(ctrl) = state.controller.borrow_mut().take() {
                     unsafe {
@@ -3035,8 +3400,20 @@ fn main() {
         }));
     }
     let profile_dir = prefs::resolve_profile_dir(&data_dir);
-    let _ = prefs::cleanup_caches_if_requested(&data_dir, &profile_dir, force_clean_cache);
     let initial_prefs = prefs::read_prefs(&data_dir);
+    let auto_clean_cache = initial_prefs.auto_clean_cache_over_500mb
+        && prefs::cache_and_code_cache_bytes(&profile_dir) > prefs::CACHE_WARN_THRESHOLD_BYTES;
+    if auto_clean_cache {
+        prefs::log_line(
+            &data_dir,
+            "[cache] auto-clean triggered on startup (Cache + Code Cache > 500MB)",
+        );
+    }
+    let _ = prefs::cleanup_caches_if_requested(
+        &data_dir,
+        &profile_dir,
+        force_clean_cache || auto_clean_cache,
+    );
     prefs::log_line(
         &data_dir,
         &format!("boot v{} (WebView2 + verbatim userscripts)", env!("CARGO_PKG_VERSION")),
@@ -3062,14 +3439,17 @@ fn main() {
         }
     };
 
-    // Build the document-start bundle off the UI thread while WebView2 boots,
+    let script_store = Arc::new(preloaded_scripts);
+
+    // Build the document-start T0 bundle off the UI thread while WebView2 boots,
     // reusing the already-read script contents so each file is only read once.
     let init_script_handle = {
         let app_dir_s = app_dir.clone();
         let data_dir_s = data_dir.clone();
         let prefs_s = initial_prefs.clone();
+        let store_s = script_store.clone();
         std::thread::spawn(move || {
-            build_init_script(&app_dir_s, &prefs_s, &data_dir_s, Some(preloaded_scripts))
+            build_init_script(&app_dir_s, &prefs_s, &data_dir_s, Some((*store_s).clone()))
         })
     };
 
@@ -3122,6 +3502,10 @@ fn main() {
             data_dir: data_dir.clone(),
             profile_dir: profile_dir.clone(),
             prefs: Arc::new(Mutex::new(initial_prefs)),
+            script_store,
+            nav_generation: Cell::new(1),
+            injected_groups: RefCell::new(HashSet::new()),
+            cache_alert_checked: Cell::new(false),
             init_script: RefCell::new(Some(init_script_handle)),
             environment: RefCell::new(None),
             controller: RefCell::new(None),
@@ -3134,6 +3518,8 @@ fn main() {
             pip_layout_landscape: Cell::new(None),
             pip_layout_portrait: Cell::new(None),
             minimized: Cell::new(false),
+            splash_active: Cell::new(true),
+            splash_icon: hicon,
         });
         let raw_state = Box::into_raw(Box::new(state.clone()));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_state as isize);
@@ -3429,5 +3815,39 @@ mod tests {
         assert!(!is_safe_removable_profile_name("dwd_a/b"));
         assert!(!is_safe_removable_profile_name("dwd_a\\b"));
         assert!(!is_safe_removable_profile_name("dwd_.."));
+    }
+
+    #[test]
+    fn classify_script_tier_splits_t0_t1_and_t2_routes() {
+        assert_eq!(classify_script_tier("00-gm-shim.js"), ScriptTier::T0);
+        assert_eq!(
+            classify_script_tier("11-akface-fullscreen.user.js"),
+            ScriptTier::T0
+        );
+        assert_eq!(
+            classify_script_tier("10-frequenk-enhancer.user.js"),
+            ScriptTier::T1
+        );
+        assert_eq!(classify_script_tier("16-save-video.js"), ScriptTier::T1);
+        assert_eq!(classify_script_tier("21-emoji-manager.js"), ScriptTier::T2Emoji);
+        assert_eq!(
+            classify_script_tier("26-im-batch-react.user.js"),
+            ScriptTier::T2Im
+        );
+        assert_eq!(
+            classify_script_tier("27-im-chat-export.user.js"),
+            ScriptTier::T2Im
+        );
+        assert_eq!(
+            classify_script_tier("28-im-video8-fallback.user.js"),
+            ScriptTier::T2Im
+        );
+        assert_eq!(
+            classify_script_tier("29-live-record.user.js"),
+            ScriptTier::T2Live
+        );
+        assert_eq!(t1_batch_index("16-save-video.js"), 0);
+        assert_eq!(t1_batch_index("10-frequenk-enhancer.user.js"), 1);
+        assert_eq!(t1_batch_index("24-video-filter.user.js"), 2);
     }
 }

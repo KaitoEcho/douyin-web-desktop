@@ -9,3 +9,4 @@ import './userscript-im-export.test.mjs';
 import './userscript-im-video-fallback.test.mjs';
 import './userscript-live-record.test.mjs';
 import './userscript-fullscreen-bar.test.mjs';
+import './userscript-tiered-loader.test.mjs';

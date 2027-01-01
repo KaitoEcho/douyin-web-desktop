@@ -3524,6 +3524,10 @@ button { -webkit-tap-highlight-color: transparent; }
   // Boot: mount entry button once DOM is ready
   function boot() {
     ensureUI();
+    if (window.__DWD_PENDING_EMOJI_OPEN__) {
+      window.__DWD_PENDING_EMOJI_OPEN__ = false;
+      openManager();
+    }
   }
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot, { once: true });

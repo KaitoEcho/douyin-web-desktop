@@ -17,7 +17,7 @@ pub const DEFAULT_ACCOUNT_ID: &str = "default";
 pub const DEFAULT_ACCOUNT_NAME: &str = "默认账号";
 const MAX_ACCOUNTS: usize = 20;
 const MAX_ACCOUNT_NAME_CHARS: usize = 32;
-const KNOWN_PREF_KEYS: [&str; 19] = [
+const KNOWN_PREF_KEYS: [&str; 20] = [
     "media",
     "music",
     "cover",
@@ -35,6 +35,7 @@ const KNOWN_PREF_KEYS: [&str; 19] = [
     "videoFilterEnabled",
     "liveRecordQuality",
     "hideLiveGiftBar",
+    "autoCleanCacheOver500MB",
     "accounts",
     "activeAccountId",
 ];
@@ -339,6 +340,8 @@ pub struct Prefs {
     pub live_record_quality: Option<String>,
     #[serde(rename = "hideLiveGiftBar")]
     pub hide_live_gift_bar: bool,
+    #[serde(rename = "autoCleanCacheOver500MB")]
+    pub auto_clean_cache_over_500mb: bool,
     pub accounts: Vec<AccountEntry>,
     #[serde(rename = "activeAccountId")]
     pub active_account_id: String,
@@ -364,6 +367,7 @@ impl Default for Prefs {
             video_filter_enabled: false,
             live_record_quality: Some("origin".to_string()),
             hide_live_gift_bar: false,
+            auto_clean_cache_over_500mb: false,
             accounts: default_accounts(),
             active_account_id: DEFAULT_ACCOUNT_ID.to_string(),
             disabled_scripts: default_disabled_scripts(),
@@ -539,6 +543,11 @@ fn prefs_from_data(data: &Map<String, Value>) -> Prefs {
             .and_then(|raw| normalize_live_record_quality(&raw))
             .or(defaults.live_record_quality),
         hide_live_gift_bar: as_bool_or(data, "hideLiveGiftBar", defaults.hide_live_gift_bar),
+        auto_clean_cache_over_500mb: as_bool_or(
+            data,
+            "autoCleanCacheOver500MB",
+            defaults.auto_clean_cache_over_500mb,
+        ),
         accounts: {
             let parsed = data
                 .get("accounts")
@@ -605,6 +614,11 @@ pub fn merge_prefs_patch(current: &Prefs, raw_json: &str) -> Result<Prefs, Strin
     patch_bool(obj, "pipEnabled", &mut next.pip_enabled);
     patch_bool(obj, "videoFilterEnabled", &mut next.video_filter_enabled);
     patch_bool(obj, "hideLiveGiftBar", &mut next.hide_live_gift_bar);
+    patch_bool(
+        obj,
+        "autoCleanCacheOver500MB",
+        &mut next.auto_clean_cache_over_500mb,
+    );
 
     patch_opt_string(obj, "saveDir", &mut next.save_dir);
     patch_opt_string(obj, "parseApi", &mut next.parse_api);
@@ -859,6 +873,7 @@ pub fn log_line(data_dir: &Path, msg: &str) {
 
 pub const CACHE_CLEANUP_MARKER: &str = ".clean-cache-on-start";
 pub const CACHE_CLEANUP_RESULT: &str = "cache-cleanup-result.json";
+pub const CACHE_WARN_THRESHOLD_BYTES: u64 = 500 * 1024 * 1024;
 const SAFE_CACHE_REL_PATHS: &[&str] = &[
     "Cache",
     "Code Cache",
@@ -873,9 +888,16 @@ const SAFE_CACHE_REL_PATHS: &[&str] = &[
 #[derive(Debug, Clone, Default)]
 pub struct CacheInfo {
     pub cleanable_bytes: u64,
+    pub cache_and_code_cache_bytes: u64,
+    pub exceeds_threshold: bool,
     pub data_bytes: u64,
     pub log_bytes: u64,
     pub last_cleaned_bytes: Option<u64>,
+}
+
+pub fn cache_and_code_cache_bytes(profile_dir: &Path) -> u64 {
+    let def = cache_default_dir(profile_dir);
+    dir_size_bytes(&def.join("Cache")).saturating_add(dir_size_bytes(&def.join("Code Cache")))
 }
 
 pub fn dir_size_bytes(path: &Path) -> u64 {
@@ -905,8 +927,13 @@ fn cache_default_dir(profile_dir: &Path) -> PathBuf {
 pub fn inspect_cache(data_dir: &Path, profile_dir: &Path) -> CacheInfo {
     let def = cache_default_dir(profile_dir);
     let mut cleanable = 0u64;
+    let mut cache_and_code = 0u64;
     for rel in SAFE_CACHE_REL_PATHS {
-        cleanable = cleanable.saturating_add(dir_size_bytes(&def.join(rel)));
+        let sz = dir_size_bytes(&def.join(rel));
+        cleanable = cleanable.saturating_add(sz);
+        if *rel == "Cache" || *rel == "Code Cache" {
+            cache_and_code = cache_and_code.saturating_add(sz);
+        }
     }
     let log_old = data_dir.join("launcher.log.old");
     let log_old_bytes = dir_size_bytes(&log_old);
@@ -918,6 +945,8 @@ pub fn inspect_cache(data_dir: &Path, profile_dir: &Path) -> CacheInfo {
         .and_then(|v| v.get("freedBytes").and_then(|n| n.as_u64()));
     CacheInfo {
         cleanable_bytes: cleanable,
+        cache_and_code_cache_bytes: cache_and_code,
+        exceeds_threshold: cache_and_code > CACHE_WARN_THRESHOLD_BYTES,
         data_bytes: dir_size_bytes(data_dir),
         log_bytes,
         last_cleaned_bytes,
@@ -1149,6 +1178,7 @@ mod tests {
             video_filter_enabled: true,
             live_record_quality: Some("uhd".to_string()),
             hide_live_gift_bar: true,
+            auto_clean_cache_over_500mb: true,
             accounts: default_accounts(),
             active_account_id: DEFAULT_ACCOUNT_ID.to_string(),
             disabled_scripts: vec![],
@@ -1156,7 +1186,7 @@ mod tests {
         write_prefs(&td.path, &p).unwrap();
         let stored = read_raw(&td);
         let root = stored.as_object().unwrap();
-        assert_eq!(root.len(), 20, "flat v1 stores schemaVersion plus the nineteen preference keys");
+        assert_eq!(root.len(), 21, "flat v1 stores schemaVersion plus the twenty preference keys");
         assert_eq!(root["schemaVersion"], json!(PREFS_SCHEMA_VERSION));
         assert!(root.get("data").is_none(), "canonical storage is flat, not an envelope");
         assert_eq!(
@@ -1592,5 +1622,29 @@ mod tests {
         assert_eq!(dirty[0].id, DEFAULT_ACCOUNT_ID);
         assert!(dirty[1].profile_name.starts_with("dwd_acct_"));
         assert_eq!(dirty[1].name.chars().count(), MAX_ACCOUNT_NAME_CHARS);
+    }
+
+    #[test]
+    fn auto_clean_cache_pref_persists_and_cache_and_code_cache_sums_only_two_dirs() {
+        let cur = Prefs::default();
+        assert!(!cur.auto_clean_cache_over_500mb);
+        let patched = merge_prefs_patch(&cur, r#"{"autoCleanCacheOver500MB": true}"#).unwrap();
+        assert!(patched.auto_clean_cache_over_500mb);
+
+        let td = TempDir::new("cache-threshold");
+        let prof = td.path.join("profile");
+        let def = prof.join("EBWebView").join("Default");
+        fs::create_dir_all(def.join("Cache")).unwrap();
+        fs::create_dir_all(def.join("Code Cache")).unwrap();
+        fs::create_dir_all(def.join("GPUCache")).unwrap();
+        fs::write(def.join("Cache").join("a.bin"), vec![1u8; 1024]).unwrap();
+        fs::write(def.join("Code Cache").join("b.bin"), vec![2u8; 2048]).unwrap();
+        fs::write(def.join("GPUCache").join("c.bin"), vec![3u8; 4096]).unwrap();
+
+        assert_eq!(cache_and_code_cache_bytes(&prof), 3072);
+        let info = inspect_cache(&td.path, &prof);
+        assert_eq!(info.cache_and_code_cache_bytes, 3072);
+        assert_eq!(info.cleanable_bytes, 7168);
+        assert!(!info.exceeds_threshold);
     }
 }

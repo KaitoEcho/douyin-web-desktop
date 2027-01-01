@@ -302,6 +302,34 @@
   // 让右侧悬浮按钮整列跟随抖音原生的上一个/下一个切换按钮。
   var sharedModalBtns = {};
   var sharedModalGroup = null;
+  var requestedScriptGroups = Object.create(null);
+  function requestScriptGroup(group) {
+    var key = String(group || '').trim();
+    if (!key || requestedScriptGroups[key]) return false;
+    requestedScriptGroups[key] = true;
+    try {
+      if (typeof window.__dyRequestScripts === 'function') window.__dyRequestScripts(key);
+    } catch (e) {}
+    return true;
+  }
+  window.__DWD_SCRIPT_LOADER__ = {
+    request: requestScriptGroup,
+    hasRequested: function (group) { return !!requestedScriptGroups[String(group || '').trim()]; }
+  };
+  (function scheduleT1ScriptLoad() {
+    if (typeof window.__dyRequestScripts !== 'function') return;
+    var fired = false;
+    function fire() {
+      if (fired) return;
+      fired = true;
+      requestScriptGroup('t1');
+    }
+    document.addEventListener('loadeddata', function (ev) {
+      if (fired) return;
+      if (ev && ev.target && ev.target.tagName === 'VIDEO') fire();
+    }, { capture: true, passive: true });
+    setTimeout(fire, 500);
+  })();
   (function installFloatLayout() {
     if (window.__DWD_FLOAT_LAYOUT__) return;
     var api = { right: 16, panelRight: 58, panelAbRight: 58, panelDlRight: 16, hasNative: false };
@@ -312,6 +340,21 @@
     var observedAsides = typeof WeakSet === 'function' ? new WeakSet() : null;
     var lastModalBar = null;
     var openingTimer = 0;
+
+    function hasVisibleImContainer() {
+      if (!document.querySelectorAll) return false;
+      var nodes = document.querySelectorAll('[data-e2e="im-dialog"], .chatDark, .chatLight, .messageMessageListwrapper');
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        if (!el || !el.getBoundingClientRect) continue;
+        var cs = null;
+        try { cs = getComputedStyle(el); } catch (e) {}
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) continue;
+        var r = el.getBoundingClientRect();
+        if (r && r.width > 0 && r.height > 0) return true;
+      }
+      return false;
+    }
 
     function styleVisible(el) {
       try {
@@ -371,9 +414,8 @@
       }
       // Inside #dwd-modal-btn-group (flex-direction: row), DOM order is visual left-to-right:
       // [下载] [切换全屏] [画中画].
-      // .xg-right-grid uses flex-direction: row-reverse, so inserting the group right AFTER
-      // 清屏 (.xgplayer-immersive-switch-setting) places it visually to the LEFT of 清屏
-      // and to the RIGHT of 连播.
+      // .xg-right-grid uses flex-direction: row-reverse, so appending the group at the end
+      // places it visually at the far LEFT (to the left of 连播), avoiding negative-margin drift.
       group.classList.add('is-inline');
       for (var bi = 0; bi < btns.length; bi++) {
         var el = btns[bi];
@@ -382,11 +424,8 @@
           group.insertBefore(el, group.children[bi] || null);
         }
       }
-      var anchor = grid.querySelector('.xgplayer-immersive-switch-setting');
-      var wantNext = anchor ? anchor.nextSibling : null;
-      if (group.parentElement !== grid || (anchor && group.previousSibling !== anchor)) {
-        if (anchor) grid.insertBefore(group, wantNext);
-        else grid.appendChild(group);
+      if (group.parentElement !== grid || group.nextSibling !== null) {
+        grid.appendChild(group);
       }
     }
     function visibleGridRect(grid, vw, vh) {
@@ -783,8 +822,8 @@
         'html.dwd-placement-modal .xg-right-grid { align-items: center; }',
         'html.dwd-placement-modal .xg-right-grid .xgplayer-immersive-switch-setting,',
         'html.dwd-placement-modal .xg-right-grid .immersive-switch { margin-left: 2px !important; align-self: center !important; }',
+        '.xgplayer-fullscreen { display: none !important; }',
         'html.dwd-placement-modal .xg-right-grid .automatic-continuous { margin-left: 2px !important; align-self: center !important; }',
-        'html.dwd-native-fullscreen #layoutSideCard { display: none !important; }',
         'html.dwd-placement-modal #dwd-ab-panel, html.dwd-placement-modal #dwd-vf-panel, html.dwd-placement-modal #dwd-settings-panel, html.dwd-placement-modal #dwd-fav-archive-host { display: none !important; }',
         'html.dwd-opening-modal .dwd-modal-btn-group, html.dwd-opening-modal .dwd-modal-bar-btn, html.dwd-opening-modal #dwd-ab-panel, html.dwd-opening-modal #dwd-vf-panel, html.dwd-opening-modal #dwd-settings-panel, html.dwd-opening-modal #dwd-fav-archive-host { display: none !important; }',
         '.dwd-im-ext-bar {',
@@ -900,8 +939,13 @@
         var pNow = '';
         try { pNow = String(window.location && window.location.pathname || ''); } catch (e) {}
         var isChatRoute = /^\/chat(\/|$)/.test(pNow);
+        var isLiveRoute = isLiveRouteNow();
         root.classList.toggle('dwd-route-chat', isChatRoute);
-        root.classList.toggle('dwd-route-live', isLiveRouteNow());
+        root.classList.toggle('dwd-route-live', isLiveRoute);
+        if (isLiveRoute) requestScriptGroup('live');
+        if (isChatRoute || hasVisibleImContainer()) {
+          requestScriptGroup('im');
+        }
         var hideGiftOn = !!(window.__DY_PREFS && window.__DY_PREFS.hideLiveGiftBar === true);
         root.classList.toggle('dwd-hide-live-gift', hideGiftOn);
         if (isChatRoute && dockNode) dockNode.classList.add('is-compact');
@@ -923,7 +967,6 @@
         } else {
           mountModalButtonsInline(null);
         }
-        root.classList.toggle('dwd-native-fullscreen', !!document.fullscreenElement);
       }
       if (placement !== prevPlacement || mode !== prevMode) {
         window.dispatchEvent(new CustomEvent('dwd-float-placement', { detail: { placement: placement, mode: mode } }));
@@ -977,6 +1020,8 @@
       var nodes = [
         document.getElementById('douyin-right-container'),
         document.querySelector('.parent-route-container'),
+        document.getElementById('im-entry-vmok-popup-portal'),
+        document.querySelector('[data-e2e="im-dialog"]'),
         document.fullscreenElement
       ].concat([].slice.call(document.querySelectorAll('.xgplayer-playswitch, .xgplayer-controls, .xgplayer, [data-e2e="feed-active-video"]')));
       nodes.forEach(function (node) {
@@ -994,7 +1039,7 @@
         window.__DWD_FLOAT_OBSERVER__.observe(node, { attributes: true, attributeFilter: ['style', 'class', 'data-e2e'] });
       });
       if (window.__DWD_FLOAT_RO__) {
-        [].slice.call(document.querySelectorAll('aside')).forEach(function (aside) {
+        [].slice.call(document.querySelectorAll('aside, [data-e2e="im-dialog"]')).forEach(function (aside) {
           if (observedAsides) {
             if (observedAsides.has(aside)) return;
             observedAsides.add(aside);
@@ -1090,16 +1135,23 @@
       lastPointerSync = now;
       scheduleSync();
     }, { capture: true, passive: true });
-    document.addEventListener('keydown', function () {
+    document.addEventListener('keydown', function (ev) {
+      if (ev && !ev.isComposing && !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey && String(ev.key || '').toLowerCase() === 'h') {
+        var target = ev.target;
+        var tag = target && target.tagName ? String(target.tagName).toUpperCase() : '';
+        var editable = !!(target && (tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable || (target.closest && target.closest('input, textarea, [contenteditable="true"]'))));
+        if (!editable) {
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          return;
+        }
+      }
       if (api.placement === 'modal') {
         setTimeout(scheduleSync, 80);
         setTimeout(scheduleSync, 260);
       }
     }, true);
     document.addEventListener('fullscreenchange', function () {
-      if (document.documentElement) {
-        document.documentElement.classList.toggle('dwd-native-fullscreen', !!document.fullscreenElement);
-      }
       nativeMovingUntil = 0;
       sync(true, true);
     });
@@ -1235,8 +1287,10 @@
         if (!spec || !spec.id) return null;
         ensureDock();
         if (items.has(spec.id)) {
-          applyPatch(items.get(spec.id), spec);
-          return items.get(spec.id).el;
+          var existing = items.get(spec.id);
+          if (typeof spec.onClick === 'function') existing.onClick = spec.onClick;
+          applyPatch(existing, spec);
+          return existing.el;
         }
         var btnEl = document.createElement('button');
         btnEl.type = 'button';
@@ -1249,19 +1303,20 @@
         badgeEl.className = 'dwd-dock-badge';
         btnEl.appendChild(iconWrap);
         btnEl.appendChild(badgeEl);
-        btnEl.addEventListener('click', function (ev) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (typeof spec.onClick === 'function') spec.onClick(ev);
-        });
         var entry = {
           id: spec.id,
           group: spec.group === 'video' ? 'video' : 'global',
           order: Number(spec.order || 50),
           el: btnEl,
           iconWrap: iconWrap,
-          badgeEl: badgeEl
+          badgeEl: badgeEl,
+          onClick: typeof spec.onClick === 'function' ? spec.onClick : null
         };
+        btnEl.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (typeof entry.onClick === 'function') entry.onClick(ev);
+        });
         items.set(spec.id, entry);
         insertSorted(entry.group === 'video' ? videoGroup : globalGroup, entry);
         if (spec.id === 'fullscreen' || spec.id === 'download' || spec.id === 'pip') {
@@ -2068,11 +2123,32 @@
         if (typeof res.lastCleanedBytes === 'number' && res.lastCleanedBytes > 0) {
           msg += '（上次释放 ' + fmtMb(res.lastCleanedBytes) + '）';
         }
+        if (res.exceedsThreshold) {
+          msg += '（Cache+Code Cache 已超 500 MB，建议清理）';
+        }
         cacheInfoEl.textContent = msg;
+        applyCacheAlertBadge(res);
       }).catch(function () {
         cacheInfoEl.textContent = '读取缓存大小失败。';
       });
     }
+    var autoCleanRow = mk('label', 'dwd-set-check');
+    autoCleanRow.style.marginTop = '8px';
+    var autoCleanCb = document.createElement('input');
+    autoCleanCb.type = 'checkbox';
+    autoCleanCb.checked = !!(window.__DY_PREFS && window.__DY_PREFS.autoCleanCacheOver500MB === true);
+    autoCleanCb.addEventListener('change', function () {
+      var nextVal = !!autoCleanCb.checked;
+      if (window.__DY_PREFS && typeof window.__DY_PREFS === 'object') {
+        window.__DY_PREFS.autoCleanCacheOver500MB = nextVal;
+      }
+      if (typeof window.__dySetPrefs === 'function') {
+        window.__dySetPrefs(JSON.stringify({ autoCleanCacheOver500MB: nextVal })).catch(function () {});
+      }
+    });
+    autoCleanRow.appendChild(autoCleanCb);
+    autoCleanRow.appendChild(mk('span', '', '缓存超过 500 MB 时下次启动自动清理'));
+    secCache.appendChild(autoCleanRow);
     var cacheCleanBtn = button('重启并清理缓存', 'dwd-set-btn dwd-set-btn-secondary dwd-set-grow', function () {
       if (typeof window.__dyRestartAndCleanCache !== 'function') {
         cacheInfoEl.textContent = '当前环境不支持自动清理重启。';
@@ -3337,11 +3413,43 @@
       tip: '无边框全屏（F11）',
       iconHtml: '',
       onClick: function () {
+        if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+          try {
+            var p = document.exitFullscreen();
+            if (p && typeof p.catch === 'function') p.catch(function () {});
+          } catch (e) {}
+          return;
+        }
         if (typeof window.__dyFullscreen === 'function') window.__dyFullscreen('toggle').catch(function () {});
       }
     });
     window.addEventListener('dwd-fullscreen-change', refreshFsBtn);
     refreshFsBtn();
+
+    // T2 Emoji manager lightweight placeholder: loads 21-emoji-manager.js on first click.
+    var disList = (window.__DY_PREFS && Array.isArray(window.__DY_PREFS.disabled_scripts))
+      ? window.__DY_PREFS.disabled_scripts
+      : [];
+    if (typeof window.__dyRequestScripts === 'function' && disList.indexOf('21-emoji-manager.js') < 0) {
+      var smileSvg = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7.2"/><path d="M7.2 12.2c.8 1.2 1.8 1.8 2.8 1.8s2-.6 2.8-1.8"/><circle cx="7.4" cy="8.2" r="0.8" fill="currentColor" stroke="none"/><circle cx="12.6" cy="8.2" r="0.8" fill="currentColor" stroke="none"/></svg>';
+      window.__DWD_DOCK__.register({
+        id: 'emoji',
+        domId: 'dwd-emoji-btn',
+        group: 'global',
+        order: 70,
+        tip: '收藏表情包管理',
+        iconHtml: smileSvg,
+        onClick: function () {
+          window.__DWD_PENDING_EMOJI_OPEN__ = true;
+          requestScriptGroup('emoji');
+        }
+      });
+    }
+
+    window.addEventListener('dwd-cache-alert', function (ev) {
+      applyCacheAlertBadge(ev && ev.detail);
+    });
+    if (window.__DWD_CACHE_ALERT__) applyCacheAlertBadge(window.__DWD_CACHE_ALERT__);
 
     document.addEventListener('click', function () { closePanel(); });
     document.addEventListener('keydown', function (e) {
@@ -3354,6 +3462,15 @@
     window.addEventListener('dwd-float-placement', function (ev) {
       var pl = ev && ev.detail && ev.detail.placement;
       if (pl === 'modal' || pl === 'overlay') closePanel();
+    });
+  }
+
+  function applyCacheAlertBadge(info) {
+    if (!window.__DWD_DOCK__) return;
+    var warn = !!(info && info.exceedsThreshold);
+    window.__DWD_DOCK__.update('settings', {
+      badge: warn ? '!' : '',
+      tip: warn ? '桌面版设置（缓存已超 500 MB，建议清理）' : '桌面版设置'
     });
   }
 
