@@ -431,7 +431,7 @@
     function visibleGridRect(grid, vw, vh) {
       if (!grid || grid.isConnected === false || !styleVisible(grid)) return null;
       var r = grid.getBoundingClientRect();
-      return (r.width >= 100 && r.height >= 22 && r.height <= 68 &&
+      return (r.width >= 48 && r.height >= 22 && r.height <= 68 &&
         r.left >= vw * 0.15 && r.right <= vw + 24 &&
         r.top >= 0 && r.bottom <= vh + 24) ? r : null;
     }

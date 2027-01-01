@@ -687,3 +687,49 @@ test('00-gm-shim: blocks bare H key outside editable inputs and keeps #dwd-modal
   modalFsBtn.dispatchEvent({ type: 'click' });
   assert.equal(exitCalls, 1, 'clicking #dwd-modal-fs-btn in native fullscreen must exit fullscreen first');
 });
+
+test('00-gm-shim: IM note modal with narrow 94px .xg-right-grid enters modal placement, hides dock, and mounts #dwd-modal-btn-group', () => {
+  const dom = createMiniDom();
+  const sandbox = createSandbox(dom);
+  sandbox.innerWidth = 1707;
+  sandbox.innerHeight = 996;
+  vm.runInNewContext(fs.readFileSync(shimPath, 'utf8'), sandbox, { filename: '00-gm-shim.js' });
+
+  sandbox.window.__DWD_DOCK__.register({
+    id: 'download',
+    domId: 'dwd-dl-btn',
+    group: 'video',
+    order: 40,
+    tip: '保存当前作品 / 截图',
+    iconHtml: '<svg></svg>',
+    onClick: () => {}
+  });
+
+  // Simulate IM photo/note modalPlayer: only volume (32px) + 清屏 (68px) visible -> grid width 94px (< 100px).
+  const modalPlayer = dom.doc.createElement('div');
+  modalPlayer.className = 'basePlayerContainer modalPlayer xgplayer xgplayer-pc';
+  modalPlayer._rect = { left: 0, top: 0, right: 1371, bottom: 997, width: 1371, height: 997 };
+
+  const grid = dom.doc.createElement('xg-right-grid');
+  grid.className = 'xg-right-grid';
+  grid._rect = { left: 1261, top: 954, right: 1355, bottom: 994, width: 94, height: 40 };
+
+  const volBtn = dom.doc.createElement('xg-icon');
+  volBtn.className = 'xgplayer-volume';
+  const cleanBtn = dom.doc.createElement('xg-icon');
+  cleanBtn.className = 'xgplayer-immersive-switch-setting immersive-switch';
+  grid.appendChild(volBtn);
+  grid.appendChild(cleanBtn);
+  modalPlayer.appendChild(grid);
+  dom.doc.body.appendChild(modalPlayer);
+
+  sandbox.window.__DWD_FLOAT_LAYOUT__.refresh();
+
+  assert.equal(sandbox.window.__DWD_FLOAT_LAYOUT__.placement, 'modal');
+  assert.equal(dom.doc.documentElement.classList.contains('dwd-placement-modal'), true, 'must hide #dwd-dock via dwd-placement-modal');
+  const group = dom.doc.getElementById('dwd-modal-btn-group');
+  assert.ok(group, '#dwd-modal-btn-group should exist');
+  assert.equal(group.parentElement, grid, '#dwd-modal-btn-group must mount inside narrow IM note .xg-right-grid');
+  assert.equal(group.previousSibling, cleanBtn, 'group should be appended after 清屏 (visually far left in row-reverse)');
+  assert.equal(group.classList.contains('is-inline'), true);
+});
