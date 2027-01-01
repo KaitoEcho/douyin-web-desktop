@@ -157,7 +157,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -Preflig
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 -NotesFile <notes.md> -Publish
 ```
 
-接手维护请先阅读 [AGENTS.md](AGENTS.md)、[docs/HANDOVER.md](docs/HANDOVER.md) 与 [RELEASING.md](RELEASING.md)；完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。
+接手维护请先阅读 [AGENTS.md](AGENTS.md)、[docs/HANDOVER.md](docs/HANDOVER.md)、[docs/douyin-web-notes.md](docs/douyin-web-notes.md)（抖音网页端底层逻辑与避坑知识库，排障前先查阅，实测新机制后顺手补充）与 [RELEASING.md](RELEASING.md)；完整变更历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 实验性适配与后续候选
 

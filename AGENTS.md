@@ -6,8 +6,9 @@
 
 1. 想了解用户-facing 功能：读 [README.md](README.md)。
 2. 准备改代码：读 [docs/HANDOVER.md](docs/HANDOVER.md)（初心、架构、偏好边界、踩坑、未解问题、验收入口）。
-3. 涉及版本号、构建、签名、Release：必须先读 [RELEASING.md](RELEASING.md)。
-4. 查历史决策：先看 [CHANGELOG.md](CHANGELOG.md) 与 `docs/`；不要从旧聊天或过期注释猜现状。
+3. 排查抖音网页端 UI/DOM/交互/风控问题前：先读 [docs/douyin-web-notes.md](docs/douyin-web-notes.md)；每次实测发现新机制或踩坑时顺手增补/修正对应条目。
+4. 涉及版本号、构建、签名、Release：必须先读 [RELEASING.md](RELEASING.md)。
+5. 查历史决策：先看 [CHANGELOG.md](CHANGELOG.md) 与 `docs/`；不要从旧聊天或过期注释猜现状。
 
 ## 🧭 产品底线
 
